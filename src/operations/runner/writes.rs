@@ -141,7 +141,13 @@ pub(super) fn answer(
     }
     let revision = req.revision.clone();
     let action = match (req.request, answer) {
-        ("implement", Answer::Implemented) => {
+        ("implement", Answer::Implemented { family: reported }) => {
+            // Refuse before committing, so a rejected reply leaves the request open.
+            let families = session::families(repo, state, head)?;
+            let family = crate::events::resolve_family(&families, by, reported.as_deref())?;
+            if state.cross_family() && family.is_none() {
+                return Err("cross-family review requires the implementer's family".into());
+            }
             let changes = checkout.scoped_changes(Some(spec))?;
             if !changes.is_empty() {
                 commit(
@@ -168,6 +174,7 @@ pub(super) fn answer(
                 revision,
                 model,
                 usage,
+                family,
             }
         }
         ("implement", Answer::Split { child, tasks }) => {
@@ -179,9 +186,19 @@ pub(super) fn answer(
             let child_repo = Repo::open(&path)?;
             return draft(&child_repo, &child, &revision);
         }
-        ("review", Answer::Reviewed { decision, by, note }) => {
+        (
+            "review",
+            Answer::Reviewed {
+                decision,
+                by,
+                note,
+                family: reported,
+            },
+        ) => {
             view.task_health(spec)?;
+            let families = session::families(repo, state, head)?;
             Action::Reviewed {
+                family: crate::events::resolve_family(&families, &by, reported.as_deref())?,
                 task,
                 revision,
                 by,

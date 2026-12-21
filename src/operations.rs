@@ -1054,6 +1054,14 @@ impl<'a> Snapshot<'a> {
                 row["branch"] = json!(format!("forge/{}/session", s.session));
                 row["head"] = json!(self.head);
             }
+            if inferred == Some("reviewer") {
+                if s.cross_family() {
+                    row["review_policy"] = json!("cross-family");
+                }
+                if let Some(family) = &p.family {
+                    row["family"] = json!(family);
+                }
+            }
             if let Some((_, batch)) = s.plan.batch(&t.id) {
                 row["batch"] = json!(batch.id);
                 row["strategy"] = json!(batch.strategy);

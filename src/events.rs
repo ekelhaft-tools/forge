@@ -95,6 +95,9 @@ pub enum Action {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
+        /// Resolved model family of the implementer, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
     },
     Reviewed {
         task: String,
@@ -106,6 +109,8 @@ pub enum Action {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
     },
     Verified {
         task: String,
@@ -232,6 +237,63 @@ pub struct Progress {
     pub changes: Option<String>,
     pub checks: BTreeMap<String, Check>,
     pub integrated: Option<String>,
+    /// Family recorded with the active submission.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// Family of the approving reviewer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer_family: Option<String>,
+}
+
+/// Satisfies the cross-family rule as a reviewer against every implementer
+/// family. Only the committed mapping can assign it to an actor.
+pub const HUMAN: &str = "human";
+
+/// Resolve the family of `by` from a reported value and the repository
+/// mapping. Both must agree when both exist; `None` means unknown.
+pub fn resolve_family(
+    families: &BTreeMap<String, String>,
+    by: &str,
+    reported: Option<&str>,
+) -> Result<Option<String>> {
+    let mapped = families.get(by);
+    let Some(reported) = reported else {
+        return Ok(mapped.cloned());
+    };
+    let reported = crate::review::family_id(reported)?;
+    match mapped {
+        Some(family) if *family == reported => Ok(Some(reported)),
+        Some(family) => Err(format!(
+            "{by}: reported family {reported} contradicts the mapped family {family}"
+        )),
+        None if reported == HUMAN => Err(format!(
+            "{by}: family {HUMAN} must be assigned in {}",
+            crate::review::FILE
+        )),
+        None => Ok(Some(reported)),
+    }
+}
+
+/// The cross-family rule for an approving review, on every write and replay.
+pub fn cross_family_approval(implementer: Option<&str>, reviewer: Option<&str>) -> Result<()> {
+    let implementer = implementer.ok_or("cross-family review requires the implementer's family")?;
+    match reviewer {
+        None => Err("cross-family review requires the reviewer's family".into()),
+        Some(HUMAN) => Ok(()),
+        Some(family) if family == implementer => Err(format!(
+            "cross-family review requires a reviewer family other than {family}"
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
+fn recorded_family(family: Option<&String>) -> Result<()> {
+    if let Some(family) = family
+        && crate::review::family_id(family)? != *family
+    {
+        return Err(format!("unnormalized family {family}"));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Serialize)]
@@ -359,6 +421,11 @@ impl State {
             usage: Ledger::default(),
             workflow: None,
         }
+    }
+
+    /// The plan's own policy or the repository default pinned at validation.
+    pub fn cross_family(&self) -> bool {
+        self.plan.review.is_some() || self.workflow.as_ref().is_some_and(|w| w.cross_family)
     }
 
     pub fn direct(&self, name: &str) -> bool {
@@ -722,8 +789,13 @@ impl State {
                 revision,
                 model: _,
                 usage: _,
+                family,
             } => {
                 git::oid(&revision)?;
+                recorded_family(family.as_ref())?;
+                if self.cross_family() && family.is_none() {
+                    return Err("cross-family review requires the implementer's family".into());
+                }
                 let progress = self.tasks.get_mut(&task).ok_or("unknown task")?;
                 if progress.child.is_some()
                     || progress.owner.as_ref() != Some(&by)
@@ -737,6 +809,8 @@ impl State {
                 progress.review_note = None;
                 progress.changes = None;
                 progress.checks.clear();
+                progress.family = family;
+                progress.reviewer_family = None;
                 self.metrics.submissions += 1;
             }
             Action::Reviewed {
@@ -747,9 +821,12 @@ impl State {
                 note,
                 model: _,
                 usage: _,
+                family,
             } => {
                 model::id(&by)?;
                 model::text(&note)?;
+                recorded_family(family.as_ref())?;
+                let rule = self.cross_family();
                 if self.workflow.is_some()
                     && (self.awaiting_wave(&task, false)
                         || !self
@@ -766,11 +843,15 @@ impl State {
                 if p.owner.as_ref() == Some(&by) || p.reviewer.is_some() {
                     return Err("requires a different reviewer and an unreviewed submission".into());
                 }
+                if rule && decision == Decision::Approve {
+                    cross_family_approval(p.family.as_deref(), family.as_deref())?;
+                }
                 self.metrics.reviews += 1;
                 match decision {
                     Decision::Approve => {
                         p.reviewer = Some(by);
                         p.review_note = Some(note);
+                        p.reviewer_family = family;
                     }
                     Decision::Changes => {
                         self.metrics.change_requests += 1;

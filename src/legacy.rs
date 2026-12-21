@@ -1,12 +1,13 @@
 //! Tolerant Markdown reader. Execution requires the stricter workflow validator.
 use crate::{
     Result,
-    model::{self, Batch, Strategy, Task},
+    model::{self, Batch, Effort, ReviewPolicy, Strategy, Task},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Legacy {
     pub title: String,
+    pub review: Option<ReviewPolicy>,
     pub tasks: Vec<Task>,
     pub statuses: BTreeMap<String, String>,
     pub batches: BTreeMap<String, String>,
@@ -50,6 +51,29 @@ pub fn fenced(line: &str, fence: &mut Option<&'static str>) -> bool {
 }
 
 fn field(lines: &[&str], label: &str) -> Result<String> {
+    lookup(lines, label)?.ok_or_else(|| format!("missing or ambiguous {label}"))
+}
+
+/// Fields added after the reader shipped match only their exact list form,
+/// so free text such as `Effort: 2h` in an older plan stays prose.
+fn listed(lines: &[&str], label: &str) -> Result<Option<String>> {
+    let prefix = format!("- **{label}**:");
+    let mut found = None;
+    for line in lines {
+        let Some(value) = line.strip_prefix(&prefix) else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() || found.as_deref().is_some_and(|v| v != value) {
+            return Err(format!("missing or ambiguous {label}"));
+        }
+        found = Some(value.to_owned());
+    }
+    Ok(found)
+}
+
+/// An absent field is `None`; an empty or contradicting one is an error.
+fn lookup(lines: &[&str], label: &str) -> Result<Option<String>> {
     let mut found = None;
     for (index, line) in lines.iter().enumerate() {
         let line = line.strip_prefix("- ").unwrap_or(line);
@@ -87,7 +111,7 @@ fn field(lines: &[&str], label: &str) -> Result<String> {
         }
         found = Some(value);
     }
-    found.ok_or_else(|| format!("missing or ambiguous {label}"))
+    Ok(found)
 }
 
 fn list(value: &str) -> Vec<String> {
@@ -137,6 +161,24 @@ fn task(header: &str, body: &[&str], result: &mut Legacy) -> Result<()> {
     let kind = field(body, "Category")?;
     let deps = field(body, "Depends on")?;
     let files = field(body, "Files")?;
+    // A malformed optional field is a note, so an older plan still parses
+    // for migration and fails validation instead.
+    let effort = match listed(body, "Effort") {
+        Ok(None) => None,
+        Err(e) => {
+            result.notes.push(format!("{name}: {e}"));
+            None
+        }
+        Ok(Some(value)) => {
+            let parsed = Effort::parse(&value);
+            if parsed.is_none() {
+                result.notes.push(format!(
+                    "{name}: unsupported effort {value:?}; expected mechanical or judgement"
+                ));
+            }
+            parsed
+        }
+    };
     if field(body, "creates_directory").as_deref() == Ok("true") {
         result.creates_directory.insert(name.into());
     }
@@ -226,6 +268,7 @@ fn task(header: &str, body: &[&str], result: &mut Legacy) -> Result<()> {
         issues: vec![],
         criteria: vec![],
         brief: None,
+        effort,
         gates: vec![],
     });
     result.statuses.insert(name.into(), status.into());
@@ -235,6 +278,7 @@ fn task(header: &str, body: &[&str], result: &mut Legacy) -> Result<()> {
 pub fn parse(source: &str) -> Result<Legacy> {
     let mut result = Legacy {
         title: String::new(),
+        review: None,
         tasks: vec![],
         statuses: BTreeMap::new(),
         batches: BTreeMap::new(),
@@ -251,6 +295,7 @@ pub fn parse(source: &str) -> Result<Legacy> {
     let mut batch_ids = BTreeSet::new();
     let mut batch_table = false;
     let mut issues = BTreeMap::new();
+    let mut preamble = vec![];
     let has_tasks_section = source
         .lines()
         .any(|line| line.trim().eq_ignore_ascii_case("## tasks"));
@@ -266,6 +311,9 @@ pub fn parse(source: &str) -> Result<Legacy> {
             && result.title.is_empty()
         {
             result.title = title.into();
+        }
+        if section.is_empty() && header.is_none() {
+            preamble.push(line);
         }
         let subtask = line
             .strip_prefix("#### ")
@@ -346,6 +394,19 @@ pub fn parse(source: &str) -> Result<Legacy> {
     }
     if fence.is_some() {
         return Err("unclosed code block".into());
+    }
+    // Plan-level fields live between the title and the first section.
+    match listed(&preamble, "Review") {
+        Ok(None) => {}
+        Ok(Some(value)) => {
+            result.review = ReviewPolicy::parse(&value);
+            if result.review.is_none() {
+                result.notes.push(format!(
+                    "unsupported review policy {value:?}; expected cross-family"
+                ));
+            }
+        }
+        Err(e) => result.notes.push(e),
     }
     if result.tasks.is_empty() {
         return Err("no structured task records; expected ### T1: Title with Status, Category, Depends on and Files".into());

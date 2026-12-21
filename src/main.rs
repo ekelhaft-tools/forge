@@ -13,6 +13,7 @@ mod migrate;
 mod model;
 mod operations;
 mod placement;
+mod review;
 mod session;
 mod update;
 mod usage;
@@ -268,6 +269,9 @@ enum Command {
         task: String,
         #[arg(long)]
         by: String,
+        /// Model family of the implementer; must agree with .forge/review.toml.
+        #[arg(long)]
+        family: Option<String>,
     },
     /// Accept a specific submission or return it for changes.
     Review {
@@ -281,6 +285,9 @@ enum Command {
         decision: events::Decision,
         #[arg(long)]
         note: String,
+        /// Model family of the reviewer; must agree with .forge/review.toml.
+        #[arg(long)]
+        family: Option<String>,
     },
     /// Reference an external check against a specific submission.
     Verify {

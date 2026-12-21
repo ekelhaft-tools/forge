@@ -237,6 +237,13 @@ and dispatcher head. Prefer smaller plans or delegated child sessions to
 acknowledging a heavy plan. Records above 2 MiB stay rejected regardless
 of the budget.
 
+A task may add `- **Effort**: mechanical` or `judgement`. FORGE carries the
+hint in handoff rows and execute packets and never acts on it. A
+`- **Review**: cross-family` line between the plan title and the first
+section switches on [cross-family review](#cross-family-review) for this
+plan. Both fields count only in this exact list form; another value or two
+contradicting lines are validation errors.
+
 The dispatcher updates `status.md` and only the task status fields in
 `plan.md`. `diff demo` audits the cumulative changes against the recorded
 baseline. `abort demo --by owner --reason TEXT` records `aborted.md` and
@@ -651,10 +658,10 @@ The remaining fields are:
 
 | Request | Response |
 | --- | --- |
-| `implement` | Edit only `owns` inside `worktree`, leave the edits uncommitted, then `{"result":"implemented"}`. FORGE checks scope, commits and submits. |
+| `implement` | Edit only `owns` inside `worktree`, leave the edits uncommitted, then `{"result":"implemented"}`. Add `"family":"claude"` to report the implementer's model family. FORGE checks scope, commits and submits. |
 | `implement` (untouched, recursive) | `{"result":"split","child":"parser","tasks":[...]}`. Use native task objects. The child inherits checks, ticket criteria and scope. Validate, publish, approve and commit the child separately before resuming. |
 | `verify` | `{"result":"verified","outcome":"pass","receipt":"run-42"}` or `fail`, based on actual external evidence for the named check and revision. |
-| `review` | Independently inspect `git diff BASE REVISION` in the packet's checkout. Return `{"result":"reviewed","decision":"approve","by":"peer","note":"Reviewed usage"}` or `changes`. The reviewer must differ from the owner. |
+| `review` | Independently inspect `git diff BASE REVISION` in the packet's checkout. Return `{"result":"reviewed","decision":"approve","by":"peer","note":"Reviewed usage"}` or `changes`, optionally with `family`. The reviewer must differ from the owner. |
 | `handoff` | Provide the actual default-branch PR or draft: `{"result":"handoff","by":"owner","pr":"https://example.org/project/pull/42"}`. Use `bypass` instead of `pr` only with the user's explicit reason. |
 | `resolve` | Integration stopped before changing the dispatcher. Inspect both pins, reconcile outside the loop and resume. A changed submission needs fresh checks and review. |
 
@@ -667,6 +674,51 @@ integers up to 10^12, `amount` is a decimal string with at most nine digits
 on each side of the point and `currency` three capital letters. An unknown
 member of `usage` or an invalid report rejects the whole batch before any
 write. Omit what was not measured; never estimate.
+
+Task packets add `effort` when the plan sets it and `review_policy:
+"cross-family"` when the rule applies. Review packets add the submission's
+`family` when it is known. Reviewer rows from `forge handoff` and
+`forge next --json` carry the same `review_policy` and `family`.
+
+### Cross-family review
+
+The rule requires that the approving reviewer of a task reports a different
+model family than its implementer. A repository switches it on by default
+with a committed `.forge/review.toml`. The same file maps actor IDs to
+families:
+
+```toml
+cross_family = true
+[families]
+worker = "claude"
+peer = "gpt"
+owner = "human"
+```
+
+A plan can switch the rule on (`- **Review**: cross-family` in Markdown,
+`review = "cross-family"` in TOML) but never off. Unknown keys and invalid
+IDs are validation errors; families compare case-insensitively. `validate`
+pins the effective policy and the mapping as a `Review policy:` line in
+`validation.md`, and only when the file exists or the plan opts in. A file
+changed after validation makes the report stale and approval is refused.
+Commit the file on the base before the session starts. A native plan
+cannot pin it: publication requires `review = "cross-family"` while the
+repository default is on, and writes read the mapping at the dispatcher
+revision, so a later edit applies to the next write without a stale report.
+
+A reply or a manual command may report `family`. It must agree with the
+mapping when the actor is mapped. FORGE records the resolved family in the
+submission and review events, also without the rule, so replay needs no
+configuration. Under the rule FORGE fails closed. A submission without a
+family and an approval without a reviewer family, or with the same family,
+are rejected and the request stays open, also in a batch. `changes` needs no
+family. `human` satisfies the rule against every implementer family, but
+only the mapping can assign it; a reported `human` for an unmapped actor is
+rejected. A delegated child must keep its parent's rule.
+
+FORGE compares strings only. It ships no provider list, never derives a
+family from a model name and never routes work. The caller chooses models
+and sends the review packet to a matching reviewer.
 
 ### Executable `checks.md`
 
@@ -788,10 +840,10 @@ The worker commits the change in `demo-task`. The dispatcher continues:
 
 ```sh
 "$F" diff demo T1
-"$F" submit demo T1 --by author
+"$F" submit demo T1 --by author --family claude
 # Use the exact full commit ID from diff; inspect the patch independently.
 git show "$REV"
-"$F" review demo T1 approve --by peer --revision "$REV" --note 'Reviewed documentation'
+"$F" review demo T1 approve --by peer --revision "$REV" --note 'Reviewed documentation' --family gpt
 # After the external check, record its actual result and receipt.
 "$F" verify demo T1 pass --revision "$REV" --check docs --receipt "$RECEIPT"
 git add .forge/sessions/demo/events
@@ -808,14 +860,19 @@ clears review and check results. `complete` requires a distinct reviewer, a
 pass for each declared check, an unchanged submitted branch, ancestry in the
 dispatcher and identical contents on every changed path. Squash merges do not
 preserve that ancestry. `archive` records closure and retains all worktrees.
+`--family` is optional on `submit` and `review`. Under
+[cross-family review](#cross-family-review) a submission and an approval need
+a family, from `--family` or from the actor's mapping.
 
 ### Contracts
 
 - Pair every implementation with a test task before `plan`. A `test` that
   directly depends on the implementation counts, or set `tests = ["T2"]`
   on the implementation. This association adds no dependency edge.
-  `brief` is an optional one-line handoff. A migrated draft can still
-  require pairing before publication. `gate` lists publication blockers.
+  `brief` is an optional one-line handoff and `effort` (`mechanical`,
+  `judgement`) an optional hint for the caller; `task add|update` accept
+  `--effort` and `--clear effort`. A migrated draft can still require
+  pairing before publication. `gate` lists publication blockers.
 - Optional ticket coverage: top-level `criteria = ["github:org/repo#42/C1"]`;
   per task `issues = ["github:org/repo#42"]` and
   `criteria = ["github:org/repo#42/C1"]`. Every declared criterion needs

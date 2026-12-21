@@ -215,6 +215,8 @@ fn prepare(
         version: 1,
         title: task.title.clone(),
         hold: None,
+        // A delegated child keeps its parent's review policy.
+        review: state.plan.review,
         supersedes: vec![],
         gates: vec![],
         criteria: task.criteria.clone(),

@@ -5,6 +5,7 @@ use crate::{
     git::{Blobs, PLAN_LIMIT, Repo},
     legacy,
     model::{self, Plan, Strategy},
+    review::{Config, Policy},
     session,
 };
 use serde::Serialize;
@@ -48,6 +49,7 @@ fn project(id: &str, raw: &str, parent: Option<&str>) -> Result<Plan> {
         version: 1,
         title: old.title,
         hold: None,
+        review: old.review,
         supersedes: vec![],
         criteria: vec![],
         gates: vec![],
@@ -137,8 +139,18 @@ impl Finding {
     }
 }
 
+/// The repository default at the dispatcher revision combined with the plan.
+fn policy(repo: &Repo, head: &str, plan: &str) -> Result<Option<Policy>> {
+    let config = Config::at(repo, head)?;
+    let opted = legacy::parse(plan).is_ok_and(|p| p.review.is_some());
+    Ok(Policy::effective(opted, config.as_ref()))
+}
+
 fn inspect(repo: &Repo, head: &str, id: &str, docs: &Documents) -> Result<Vec<Finding>> {
     let mut findings = vec![];
+    if let Err(e) = policy(repo, head, &docs.plan) {
+        findings.push(Finding::error("review", e));
+    }
     if let Err(e) = briefed(&docs.brainstorm, docs.research.as_deref()) {
         findings.push(Finding::error("preparation", e));
     }
@@ -256,6 +268,7 @@ fn render(
     stamp: &str,
     rows: &[Finding],
     attachments: &BTreeMap<String, String>,
+    review: Option<&Policy>,
 ) -> (String, &'static str) {
     let errors = rows.iter().filter(|r| r.severity == "error").count();
     let warnings = rows.len() - errors;
@@ -274,6 +287,9 @@ fn render(
     );
     if !attachments.is_empty() {
         out.push_str(&format!("Attachments (BLAKE3): {}\n\n", json!(attachments)));
+    }
+    if let Some(review) = review {
+        out.push_str(&format!("Review policy: {}\n\n", json!(review)));
     }
     out.push_str(
         "| Severity | Code | Task ID | File | Message |\n| --- | --- | --- | --- | --- |\n",
@@ -302,7 +318,8 @@ pub(super) fn check_paths(repo: &Repo, head: &str, id: &str, docs: &Documents) -
         .1;
     let findings = inspect(repo, head, id, docs)?;
     let attachments = super::artifacts::attachments(repo, id, Some(head))?;
-    let (rendered, verdict) = render(id, docs, stamp, &findings, &attachments);
+    let review = policy(repo, head, &docs.plan).ok().flatten();
+    let (rendered, verdict) = render(id, docs, stamp, &findings, &attachments, review.as_ref());
     if saved != rendered || verdict == "errors" {
         return Err("stale or failed validation; revalidate before approval".into());
     }
@@ -320,18 +337,61 @@ fn pinned(report: &str) -> Result<BTreeMap<String, String>> {
     Ok(map)
 }
 
-fn stale(report: &str, id: &str, docs: &Documents, attachments: &BTreeMap<String, String>) -> bool {
+/// Approval holds the pinned policy: a repository default or mapping that
+/// was added, removed or changed after validation needs a fresh report.
+pub(super) fn check_policy(repo: &Repo, head: &str, state: &State, docs: &Documents) -> Result<()> {
+    let contract = state.workflow.as_ref().ok_or("not a Markdown session")?;
+    let report = docs.validation.as_deref().ok_or("missing validation.md")?;
+    let current = policy(repo, head, &docs.plan)?;
+    let pinned = pinned_policy(report)?.is_some();
+    let (cross_family, families) = current
+        .as_ref()
+        .map(|p| (p.cross_family, p.families.clone()))
+        .unwrap_or_default();
+    if pinned != current.is_some()
+        || cross_family != contract.cross_family
+        || families != contract.families
+    {
+        return Err(format!(
+            "{} changed after validation; revalidate before approval",
+            crate::review::FILE
+        ));
+    }
+    Ok(())
+}
+
+fn pinned_policy(report: &str) -> Result<Option<Policy>> {
+    report
+        .lines()
+        .find_map(|s| s.strip_prefix("Review policy: "))
+        .map(|raw| serde_json::from_str(raw).map_err(|e| format!("invalid review policy: {e}")))
+        .transpose()
+}
+
+fn stale(
+    report: &str,
+    id: &str,
+    docs: &Documents,
+    attachments: &BTreeMap<String, String>,
+    review: &Result<Option<Policy>>,
+) -> bool {
     let inputs = format!("Inputs: `{}`", docs.fingerprint(id, &docs.plan));
+    let changed = match (review, pinned_policy(report)) {
+        (Ok(current), Ok(saved)) => *current != saved,
+        _ => true,
+    };
     report.starts_with(MARKER)
         && (!report.lines().any(|line| line == inputs)
-            || pinned(report).as_ref() != Ok(attachments))
+            || pinned(report).as_ref() != Ok(attachments)
+            || changed)
 }
 
 pub fn committed_phase(repo: &Repo, id: &str, rev: &str, report: &str) -> Result<&'static str> {
     if report.starts_with(MARKER) {
         let docs = Documents::committed(&mut Blobs::open(&repo.root)?, id, rev)?;
         let attachments = super::artifacts::attachments(repo, id, Some(rev))?;
-        if stale(report, id, &docs, &attachments) {
+        let review = policy(repo, rev, &docs.plan);
+        if stale(report, id, &docs, &attachments, &review) {
             return Ok("stale");
         }
     }
@@ -364,6 +424,7 @@ pub(super) fn validated(id: &str, docs: &Documents, pending: &str) -> Result<Sta
         return Err("validation errors block execution".into());
     }
     let plan = project(id, pending, docs.parent.as_deref())?;
+    let review = pinned_policy(saved)?.unwrap_or_default();
     let mut state = State::new(id, plan, digest(id, docs, pending, saved));
     state.workflow = Some(Contract {
         attachments: pinned(saved)?,
@@ -373,6 +434,8 @@ pub(super) fn validated(id: &str, docs: &Documents, pending: &str) -> Result<Sta
         base: String::new(),
         single_branch: false,
         handed_off: false,
+        cross_family: review.cross_family,
+        families: review.families,
     });
     Ok(state)
 }
@@ -427,7 +490,15 @@ pub fn validate(
     }
     let findings = inspect(&repo, &head, id, &docs)?;
     let attachments = super::artifacts::attachments(&repo, id, (!local).then_some(head.as_str()))?;
-    let (report, verdict) = render(id, &docs, &now()?, &findings, &attachments);
+    let review = policy(&repo, &head, &docs.plan);
+    let (report, verdict) = render(
+        id,
+        &docs,
+        &now()?,
+        &findings,
+        &attachments,
+        review.as_ref().ok().and_then(Option::as_ref),
+    );
     let previous = docs.validation.as_deref().map(hash);
     if apply {
         if docs.aborted
@@ -450,7 +521,7 @@ pub fn validate(
     } else {
         docs.validation.as_deref()
     };
-    let stale = saved.is_some_and(|s| stale(s, id, &docs, &attachments));
+    let stale = saved.is_some_and(|s| stale(s, id, &docs, &attachments, &review));
     let digest = saved
         .filter(|_| !stale)
         .map(|s| digest(id, &docs, &docs.plan, s));
@@ -490,12 +561,12 @@ pub fn validate(
     if !apply && let Some(previous) = &previous {
         text.push_str(&format!("Existing validation: {previous}\n"));
     }
-    session::emit(
-        json,
-        json!({"session":id,"revision":head,"source":"plan.md","phase":phase,"verdict":verdict,"findings":findings,
+    let mut summary = json!({"session":id,"revision":head,"source":"plan.md","phase":phase,"verdict":verdict,"findings":findings,
         "digest":digest,"validation_digest":saved.map(hash),"applied":apply,"stale":stale,"attachments":attachments,
-        "entry_gate":gate,"tasks":tasks,"batches":batches,"critical_path":critical_path}),
-        text,
-    );
+        "entry_gate":gate,"tasks":tasks,"batches":batches,"critical_path":critical_path});
+    if let Ok(Some(review)) = review {
+        summary["review"] = json!(review);
+    }
+    session::emit(json, summary, text);
     Ok(())
 }

@@ -86,6 +86,12 @@ packets and exits. The caller owns agent lifetimes, model selection,
 concurrency and permissions. Single or batched replies go back into the
 CLI; independent replies are consumed in plan order. No daemon is needed.
 
+Cross-family review keeps that split. FORGE compares the family strings
+that replies report or the committed mapping assigns, records them in
+events and enforces the rule on replay. It never derives a family from a
+model name. The `effort` hint selects nothing: FORGE carries it in packets
+for the caller's routing.
+
 ## Verification environment
 
 Run Rust checks, tests and builds on a Linux build host in a private

@@ -44,7 +44,9 @@ present. Otherwise use the following Markdown structure directly.
    contains `### T1: Imperative title`, then `- **Status**: pending`,
    `- **Category**: implementation|test|docs|refactor|chore`,
    `- **Depends on**: none` or earlier IDs and `- **Files**:` with exact
-   comma-separated paths in backticks. Use a blank line then intent.
+   comma-separated paths in backticks. Optional `- **Effort**:
+   mechanical|judgement` is a hint FORGE never acts on. Use a blank line
+   then intent.
    Each implementation needs a disjoint test sibling in its batch or a
    concrete `Tests included:` note. Under `## Execution batches` use a
    Batch / Tasks / Strategy / Notes table. Each task occurs once. Dependencies
@@ -125,14 +127,17 @@ task replies is also valid. Send an authorized split individually.
   brief, acceptance criteria, checks and absolute checkout. Use the harness's
   implementer role where available; otherwise perform that bounded role.
   Edit only `owns` in `worktree`, leave changes uncommitted,
-  return `result: implemented`. For untouched TOML work a recursive split uses
-  `result: split`, a fresh `child` ID and an array of native `tasks`.
+  return `result: implemented`, with `family` if known. For untouched
+  TOML work a recursive split uses `result: split`, a fresh `child` ID and
+  an array of native `tasks`.
 - `verify`: `result: verified`, `outcome: pass|fail`, `receipt` from the
   observed run on this revision. For `checks_file` use the procedure above.
   Configured checks are automatic.
 - `review`: obtain an independent reviewer or explicit human review of the
   actual base-to-revision patch. Never review your own work. Return
-  `result: reviewed`, `by`, `decision: approve|changes` and `note`.
+  `result: reviewed`, `by`, `decision: approve|changes`, `note` and
+  `family` if known. Under `review_policy: cross-family` choose a reviewer
+  whose model `family` differs from the packet's, or a human, and report it.
 - `handoff`: prepare a reviewable PR or draft against the default branch
   under repository policy. Return `result: handoff`, `by` and the actual
   `pr` URL, or `bypass` with the user's explicit reason. Never invent a PR.

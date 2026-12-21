@@ -9,6 +9,9 @@ pub struct Plan {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<String>,
+    /// Plan-level review policy. A repository default can only strengthen it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewPolicy>,
     #[serde(default)]
     pub supersedes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -23,6 +26,45 @@ pub struct Plan {
     pub batches: Vec<Batch>,
     #[serde(rename = "task")]
     pub tasks: Vec<Task>,
+}
+
+/// A hint for the caller. FORGE carries it and never acts on it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Mechanical,
+    Judgement,
+}
+
+impl Effort {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "mechanical" => Some(Self::Mechanical),
+            "judgement" => Some(Self::Judgement),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mechanical => "mechanical",
+            Self::Judgement => "judgement",
+        }
+    }
+}
+
+/// `cross-family`: the approving reviewer reports a different model family
+/// than the implementer, or `human`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewPolicy {
+    CrossFamily,
+}
+
+impl ReviewPolicy {
+    pub fn parse(raw: &str) -> Option<Self> {
+        (raw == "cross-family").then_some(Self::CrossFamily)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,6 +132,8 @@ pub struct Task {
     pub criteria: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
     #[serde(default, rename = "gate", skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<Gate>,
 }

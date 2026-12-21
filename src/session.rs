@@ -381,6 +381,17 @@ pub fn blockers(repo: &Repo, state: &State, base: &str) -> Vec<String> {
     }
     if state.count == 0 && state.workflow.is_none() {
         out.extend(state.plan.publication_blockers());
+        // A native plan cannot pin the repository default, so it must declare it.
+        match crate::review::Config::at(repo, base) {
+            Ok(Some(config)) if config.cross_family && state.plan.review.is_none() => {
+                out.push(format!(
+                    "{} requires cross-family review; declare review = \"cross-family\"",
+                    crate::review::FILE
+                ));
+            }
+            Err(error) => out.push(error),
+            _ => {}
+        }
     }
     if state.workflow.is_none() && !matches!(state.phase(), "archived" | "complete" | "aborted") {
         match crate::workflow::requires_markdown(repo, base) {
@@ -416,6 +427,21 @@ pub fn blockers(repo: &Repo, state: &State, base: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The actor mapping that applies to a write: pinned at validation for a
+/// Markdown session, otherwise committed at the dispatcher revision.
+pub fn families(
+    repo: &Repo,
+    state: &State,
+    head: &str,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    if let Some(contract) = &state.workflow {
+        return Ok(contract.families.clone());
+    }
+    Ok(crate::review::Config::at(repo, head)?
+        .map(|config| config.families)
+        .unwrap_or_default())
 }
 
 pub fn require_gates(repo: &Repo, state: &State, base: &str) -> Result<()> {
@@ -783,14 +809,19 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
             );
             return Ok(());
         }
-        Submit { task, by, .. } => {
+        Submit {
+            task, by, family, ..
+        } => {
             let (revision, _) = submission(repo, &state, &task)?;
+            let families = families(repo, &state, &head)?;
+            let family = crate::events::resolve_family(&families, &by, family.as_deref())?;
             Action::Submitted {
                 task,
                 by,
                 revision,
                 model: None,
                 usage: None,
+                family,
             }
         }
         Review {
@@ -799,16 +830,22 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
             revision,
             decision,
             note,
+            family,
             ..
-        } => Action::Reviewed {
-            task,
-            by,
-            revision,
-            decision,
-            note,
-            model: None,
-            usage: None,
-        },
+        } => {
+            let families = families(repo, &state, &head)?;
+            let family = crate::events::resolve_family(&families, &by, family.as_deref())?;
+            Action::Reviewed {
+                task,
+                by,
+                revision,
+                decision,
+                note,
+                model: None,
+                usage: None,
+                family,
+            }
+        }
         Verify {
             task,
             revision,

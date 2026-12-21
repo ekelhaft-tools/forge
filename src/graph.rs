@@ -208,6 +208,12 @@ pub fn contract(parent: &State, child: &State) -> Result<()> {
             child.session
         ));
     }
+    if parent.cross_family() && !child.cross_family() {
+        return Err(format!(
+            "{}: a delegated child must keep cross-family review",
+            child.session
+        ));
+    }
     let task = parent.plan.task(&link.task)?;
     inherited(task, &child.plan)
 }

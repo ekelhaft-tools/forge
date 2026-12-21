@@ -93,6 +93,7 @@ enum Clear {
     Issues,
     Criteria,
     Brief,
+    Effort,
 }
 
 #[derive(Args)]
@@ -105,6 +106,9 @@ pub struct Fields {
     kind: Option<String>,
     #[arg(long)]
     brief: Option<String>,
+    /// Hint for the caller's routing; FORGE never acts on it.
+    #[arg(long, value_enum)]
+    effort: Option<model::Effort>,
     #[arg(long)]
     owns: Vec<String>,
     #[arg(long)]
@@ -160,6 +164,15 @@ impl Fields {
                 return Err("cannot set and clear brief".into());
             }
             table.remove("brief");
+        }
+        if let Some(effort) = self.effort {
+            set(table, "effort", effort.as_str().into());
+        }
+        if self.clear.contains(&Clear::Effort) {
+            if self.effort.is_some() {
+                return Err("cannot set and clear effort".into());
+            }
+            table.remove("effort");
         }
         for (key, values, clear) in [
             ("depends", &self.depends, Some(Clear::Depends)),

@@ -6,6 +6,8 @@ use std::{fs, path::Path};
 mod checks;
 #[path = "markdown.rs"]
 mod markdown;
+#[path = "review.rs"]
+mod review;
 #[path = "usage.rs"]
 mod usage;
 

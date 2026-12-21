@@ -8,7 +8,7 @@ mod writes;
 use super::{
     Graph, Repo, Result, Snapshot, Task, Worktree, emit, git, json, model, placement, session,
 };
-use crate::events::{Decision, Outcome};
+use crate::events::{Decision, Outcome, cross_family_approval, resolve_family};
 use crate::usage::Usage;
 use hooks::Config;
 use serde::{Deserialize, Serialize};
@@ -66,7 +66,11 @@ enum Answer {
         pr: Option<String>,
         bypass: Option<String>,
     },
-    Implemented,
+    Implemented {
+        /// Model family of the implementer; must agree with the mapping.
+        #[serde(default)]
+        family: Option<String>,
+    },
     Split {
         child: String,
         tasks: Vec<Task>,
@@ -75,6 +79,8 @@ enum Answer {
         decision: Decision,
         by: String,
         note: String,
+        #[serde(default)]
+        family: Option<String>,
     },
     Verified {
         outcome: Outcome,
@@ -104,7 +110,11 @@ impl Reply {
 
     /// The caller owns concurrency. Validate a whole batch against the same
     /// snapshot, then recheck each binding just before the corresponding write.
-    fn ordered(replies: Vec<Self>, requests: &[Request]) -> Result<VecDeque<Self>> {
+    fn ordered(
+        replies: Vec<Self>,
+        requests: &[Request],
+        families: impl Fn(&str) -> Result<BTreeMap<String, String>>,
+    ) -> Result<VecDeque<Self>> {
         if replies.len() == 1 {
             return Ok(replies.into());
         }
@@ -115,14 +125,34 @@ impl Reply {
                 .enumerate()
                 .find(|(_, r)| r.request_id == reply.request_id)
                 .ok_or("stale or unknown batch request")?;
+            let rule = req.context["review_policy"] == "cross-family";
             match (req.request, &reply.answer) {
-                ("implement", Answer::Implemented) => {}
+                ("implement", Answer::Implemented { family }) => {
+                    let owner = req.context["owner"].as_str().ok_or("missing owner")?;
+                    let family =
+                        resolve_family(&families(&req.session)?, owner, family.as_deref())?;
+                    if rule && family.is_none() {
+                        return Err("cross-family review requires the implementer's family".into());
+                    }
+                }
                 ("verify", Answer::Verified { receipt, .. }) => model::text(receipt)?,
-                ("review", Answer::Reviewed { by, note, .. }) => {
+                (
+                    "review",
+                    Answer::Reviewed {
+                        by,
+                        note,
+                        decision,
+                        family,
+                    },
+                ) => {
                     model::id(by)?;
                     model::text(note)?;
                     if req.context["owner"] == *by {
                         return Err("requires a different reviewer".into());
+                    }
+                    let family = resolve_family(&families(&req.session)?, by, family.as_deref())?;
+                    if rule && *decision == Decision::Approve {
+                        cross_family_approval(req.context["family"].as_str(), family.as_deref())?;
                     }
                 }
                 _ => {
@@ -418,6 +448,13 @@ impl Pass {
             "verify":task.verify,"checks":p.checks,"changes_requested":p.changes,
             "submitted":p.revision,"files":files,"parent":state.plan.parent
         });
+        // Hints for the caller's routing; FORGE itself never acts on them.
+        if let Some(effort) = task.effort {
+            context["effort"] = json!(effort);
+        }
+        if state.cross_family() {
+            context["review_policy"] = json!("cross-family");
+        }
         if let Some((_, batch)) = state.plan.batch(&task.id) {
             context["batch"] = json!(batch.id);
             context["strategy"] = json!(batch.strategy);
@@ -473,6 +510,9 @@ impl Pass {
             }
             "verify"
         } else if p.reviewer.is_none() {
+            if let Some(family) = &p.family {
+                context["family"] = json!(family);
+            }
             "review"
         } else {
             self.next.get_or_insert(integrate(&head));
@@ -599,7 +639,12 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
             "no_plan"
         };
         if let Some(batch) = incoming.take() {
-            replies = Reply::ordered(batch, &pass.requests)?;
+            let families = |id: &str| {
+                let node = graph.node(id)?;
+                let dispatcher = node.checkout.as_ref().ok_or("dispatcher not checked out")?;
+                session::families(dispatcher, &node.state, &node.head)
+            };
+            replies = Reply::ordered(batch, &pass.requests, families)?;
         }
         if let Some(reply) = replies.pop_front() {
             let req = pass
@@ -652,16 +697,20 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
                     let node = graph.node(session)?;
                     let spec = node.state.plan.task(task)?;
                     let progress = node.state.progress(task)?;
+                    let mut context = json!({
+                        "dispatcher_revision":node.head, "reason":e, "base":progress.base,
+                        "dispatcher":node.checkout.as_ref().map(|r|&r.root),
+                        "owns":spec.owns,"child":progress.child
+                    });
+                    if let Some(effort) = spec.effort {
+                        context["effort"] = json!(effort);
+                    }
                     pass.requests.push(Request::new(
                         "resolve",
                         session,
                         Some(spec),
                         revision,
-                        json!({
-                            "dispatcher_revision":node.head, "reason":e, "base":progress.base,
-                            "dispatcher":node.checkout.as_ref().map(|r|&r.root),
-                            "owns":spec.owns,"child":progress.child
-                        }),
+                        context,
                     ));
                     pass.blockers.insert(
                         format!("{session}/{task}"),

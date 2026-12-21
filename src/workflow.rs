@@ -36,6 +36,9 @@ pub struct Contract {
     pub base: String,
     pub single_branch: bool,
     pub handed_off: bool,
+    /// Pinned at validation; replay never reads the repository file again.
+    pub cross_family: bool,
+    pub families: std::collections::BTreeMap<String, String>,
 }
 
 pub fn now() -> Result<String> {
@@ -393,6 +396,7 @@ pub fn approve(repo: &Repo, state: &State, base: &str) -> Result<()> {
     if pinned.digest != state.digest || state.count != 0 {
         return Err("commit the exact validated artifacts before approval".into());
     }
+    validation::check_policy(repo, &head, &pinned, &docs)?;
     validation::check_paths(repo, &head, id, &docs)?;
     dispatcher_delta(repo, state, &head, base).map_err(|_| {
         "base differs outside session artifacts; review the original baseline".to_string()

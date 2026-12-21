@@ -166,6 +166,8 @@ fn project(blobs: &mut Blobs, report: &mut Report, opts: &Options) -> Result<()>
             old.title
         },
         hold: opts.hold.clone(),
+        // A reviewed policy is a new decision, never imported from history.
+        review: None,
         supersedes: vec![source.clone()],
         gates: vec![],
         parent: None,
