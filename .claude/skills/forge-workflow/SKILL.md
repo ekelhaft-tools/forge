@@ -38,6 +38,8 @@ present. Otherwise use the following Markdown structure directly.
 2. Research the selected option locally first. Record `## Chosen direction`,
    `## Code map`, cited paths and lines, contracts, tests, constraints and
    unresolved questions in `research.md`. Ask before planning through gaps.
+   For small work, add both sections to `brainstorm.md` once the human has
+   chosen, and omit `research.md`.
 3. Plan without implementing. In `plan.md`, `## Tasks`
    contains `### T1: Imperative title`, then `- **Status**: pending`,
    `- **Category**: implementation|test|docs|refactor|chore`,

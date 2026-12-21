@@ -1,6 +1,6 @@
 //! Markdown file operations. Preparatory inputs remain editable until approval;
 //! after that, only a currently assigned task can change its own attachments.
-use super::{Artifact, hash, preparation, read, write};
+use super::{Artifact, briefed, combined, hash, preparation, read, write};
 use crate::{
     Result,
     git::{self, Blobs, PLAN_LIMIT, Repo},
@@ -220,13 +220,17 @@ fn editable(repo: &Repo, id: &str, file: &str, dir: &Path, head: &str) -> Result
     {
         return Err("preserving historical session records".into());
     }
-    if let Some(plan) = read(dir, "plan.md")?
-        && (read(dir, "brainstorm.md")?.is_none()
-            || read(dir, "research.md")?.is_none()
-            || legacy::parse(&plan)
-                .is_ok_and(|plan| plan.statuses.values().any(|s| s != "pending")))
-    {
-        return Err("preserving historical plan".into());
+    if let Some(plan) = read(dir, "plan.md")? {
+        // A combined brief replaces research.md; without either it is legacy.
+        let prepared = match read(dir, "brainstorm.md")? {
+            Some(brainstorm) => read(dir, "research.md")?.is_some() || combined(&brainstorm),
+            None => false,
+        };
+        if !prepared
+            || legacy::parse(&plan).is_ok_and(|plan| plan.statuses.values().any(|s| s != "pending"))
+        {
+            return Err("preserving historical plan".into());
+        }
     }
     Ok(true)
 }
@@ -234,7 +238,13 @@ fn editable(repo: &Repo, id: &str, file: &str, dir: &Path, head: &str) -> Result
 fn check_change(dir: &Path, file: &str, after: Option<&str>) -> Result<()> {
     if let Some(raw) = after {
         match file {
-            "brainstorm.md" => preparation(raw, None)?,
+            "brainstorm.md" => {
+                preparation(raw, None)?;
+                // A planned combined brief must keep its direction and code map.
+                if read(dir, "plan.md")?.is_some() {
+                    briefed(raw, read(dir, "research.md")?.as_deref())?;
+                }
+            }
             "research.md" => preparation(
                 &read(dir, "brainstorm.md")?.ok_or("run brainstorm first")?,
                 Some(raw),

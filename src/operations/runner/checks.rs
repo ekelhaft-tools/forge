@@ -120,6 +120,13 @@ fn blocks<'a>(raw: &'a str, selection: &[usize]) -> Result<Vec<Block<'a>>> {
     Ok(result)
 }
 
+impl Checks {
+    /// Number of fences a default run would execute; validation budgets it.
+    pub(crate) fn executable(raw: &str) -> Result<usize> {
+        Ok(blocks(raw, &[])?.iter().filter(|b| b.executable).count())
+    }
+}
+
 fn verification(repo: &Repo, session: &str, task: &str) -> Result<Request> {
     model::id(task)?;
     let pass = super::pending(repo, session)?;
