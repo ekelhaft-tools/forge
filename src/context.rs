@@ -45,21 +45,21 @@ pub enum Query {
 const CONTEXT_BYTES: usize = 12 * 1024;
 
 #[derive(Serialize)]
-struct Summary {
-    session: String,
-    revision: String,
-    source: &'static str,
-    phase: String,
+pub(crate) struct Summary {
+    pub(crate) session: String,
+    pub(crate) revision: String,
+    pub(crate) source: &'static str,
+    pub(crate) phase: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    workflow_phase: Option<String>,
+    pub(crate) workflow_phase: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    updated: Option<String>,
-    title: String,
+    pub(crate) updated: Option<String>,
+    pub(crate) title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    hold: Option<String>,
-    total: usize,
-    counts: BTreeMap<String, usize>,
-    notes: Vec<String>,
+    pub(crate) hold: Option<String>,
+    pub(crate) total: usize,
+    pub(crate) counts: BTreeMap<String, usize>,
+    pub(crate) notes: Vec<String>,
 }
 
 impl Summary {
@@ -101,31 +101,31 @@ impl Summary {
 }
 
 #[derive(Serialize)]
-struct Row {
+pub(crate) struct Row {
     #[serde(flatten)]
-    task: Task,
-    status: String,
-    batch: Option<String>,
-    progress: Option<Progress>,
+    pub(crate) task: Task,
+    pub(crate) status: String,
+    pub(crate) batch: Option<String>,
+    pub(crate) progress: Option<Progress>,
     /// None means that claiming is not a supported operation for this source.
-    ready: Option<bool>,
-    reason: Option<String>,
+    pub(crate) ready: Option<bool>,
+    pub(crate) reason: Option<String>,
 }
 
 #[derive(Serialize)]
-struct View {
+pub(crate) struct View {
     #[serde(skip)]
     metrics: crate::events::Metrics,
     #[serde(flatten)]
-    summary: Summary,
-    digest: Option<String>,
-    approved_by: Option<String>,
-    events: usize,
+    pub(crate) summary: Summary,
+    pub(crate) digest: Option<String>,
+    pub(crate) approved_by: Option<String>,
+    pub(crate) events: usize,
     last_event: Option<String>,
     supersedes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<model::Parent>,
-    tasks: Vec<Row>,
+    pub(crate) tasks: Vec<Row>,
     omitted: usize,
     references: Vec<String>,
     status_heading: Option<String>,
@@ -366,15 +366,16 @@ fn snapshot(repo: &Repo, blobs: &mut Blobs, id: &str, rev: &str) -> Result<View>
     Ok(view)
 }
 
-pub fn status(dir: &Path, json: bool) -> Result<()> {
+/// Read every committed local session ref of the checkout at `dir`, as
+/// `status` does: one full snapshot per session, with the dispatcher commit
+/// date in `summary.updated`. A session that cannot be read becomes an
+/// `incompatible` summary carrying the error as a note.
+pub(crate) fn inventory(dir: &Path) -> Result<Vec<View>> {
     let Inventory {
         repo,
         refs,
         mut blobs,
     } = Inventory::open(dir)?;
-    let mut sessions = vec![];
-    let mut tasks = 0;
-    let mut counts = BTreeMap::new();
     let dates = repo.run(&[
         "for-each-ref",
         "--format=%(objectname) %(committerdate:iso-strict)",
@@ -384,16 +385,26 @@ pub fn status(dir: &Path, json: bool) -> Result<()> {
         .lines()
         .filter_map(|line| line.split_once(' '))
         .collect();
-    for (id, rev) in &refs {
-        let mut summary = match snapshot(&repo, &mut blobs, id, rev) {
-            Ok(view) => view.summary,
-            Err(error) => {
+    Ok(refs
+        .iter()
+        .map(|(id, rev)| {
+            let mut view = snapshot(&repo, &mut blobs, id, rev).unwrap_or_else(|error| {
                 let mut summary = Summary::new(id, rev, "git", "incompatible");
                 summary.notes.push(error);
-                summary
-            }
-        };
-        summary.updated = updated.get(rev.as_str()).map(|s| (*s).into());
+                View::new(summary)
+            });
+            view.summary.updated = updated.get(rev.as_str()).map(|s| (*s).into());
+            view
+        })
+        .collect())
+}
+
+pub fn status(dir: &Path, json: bool) -> Result<()> {
+    let mut sessions = vec![];
+    let mut tasks = 0;
+    let mut counts = BTreeMap::new();
+    for view in inventory(dir)? {
+        let summary = view.summary;
         *counts.entry(summary.phase.clone()).or_insert(0usize) += 1;
         tasks += summary.total;
         sessions.push(summary);

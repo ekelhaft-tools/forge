@@ -11,6 +11,117 @@ use std::{
 };
 
 const MARKER: &str = ".forge-repository.md";
+const MARKER_LIMIT: usize = 16384;
+// The marker's lines; `Placement::marker` writes them and `Marker::parse` reads them.
+const HEADING: &str = "# FORGE repository identity";
+const REPO_ID: &str = "- **Repo-id:** `";
+const PRIMARY: &str = "- **Primary checkout (MAIN):** `";
+const COMMON: &str = "- **Git common directory:** `";
+
+/// The per-user directory holding one worktree namespace per repository.
+pub fn namespace_root() -> Result<PathBuf> {
+    Ok(install::home()?.join(".forge/worktrees"))
+}
+
+/// Repository identity recorded in a namespace by `Placement::prepare`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Marker {
+    pub repo_id: String,
+    pub primary: PathBuf,
+    pub common: PathBuf,
+}
+
+impl Marker {
+    /// Parse exactly the document that `Placement::marker` writes: the heading
+    /// and each of its three fields once, with absolute paths.
+    pub fn parse(raw: &str) -> Result<Self> {
+        let mut lines = raw.lines();
+        if lines.next() != Some(HEADING) {
+            return Err("missing marker heading".into());
+        }
+        let mut fields: [Option<&str>; 3] = [None; 3];
+        for line in lines.filter(|line| !line.is_empty()) {
+            let (slot, rest) = [REPO_ID, PRIMARY, COMMON]
+                .iter()
+                .enumerate()
+                .find_map(|(slot, prefix)| line.strip_prefix(prefix).map(|rest| (slot, rest)))
+                .ok_or("unknown marker field")?;
+            let value = rest
+                .strip_suffix('`')
+                .filter(|value| !value.is_empty() && !value.contains('`'))
+                .ok_or("malformed marker value")?;
+            if fields[slot].replace(value).is_some() {
+                return Err("repeated marker field".into());
+            }
+        }
+        let [Some(repo_id), Some(primary), Some(common)] = fields else {
+            return Err("incomplete marker".into());
+        };
+        model::id(repo_id)?;
+        let [primary, common] = [primary, common].map(PathBuf::from);
+        for path in [&primary, &common] {
+            if !path.is_absolute()
+                || path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+            {
+                return Err("marker paths must be absolute and canonical".into());
+            }
+        }
+        Ok(Self {
+            repo_id: repo_id.into(),
+            primary,
+            common,
+        })
+    }
+}
+
+/// Worktree namespaces below one root, in directory name order.
+#[derive(Debug, Default)]
+pub struct Namespaces {
+    /// Each marked namespace with its marker, or why the marker was rejected.
+    pub markers: Vec<(PathBuf, Result<Marker>)>,
+    /// Namespace directories without a marker, such as older layouts.
+    pub unmarked: usize,
+}
+
+/// List the namespace markers below `root` (see `namespace_root`) without
+/// creating, locking or changing anything. A missing root has no namespaces;
+/// symbolic links are not followed.
+pub fn namespaces(root: &Path) -> Result<Namespaces> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Namespaces::default()),
+        Err(e) => return Err(format!("{}: {e}", root.display())),
+    };
+    let mut dirs = vec![];
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            dirs.push(entry.path());
+        }
+    }
+    dirs.sort();
+    let mut found = Namespaces::default();
+    for dir in dirs {
+        let path = dir.join(MARKER);
+        if matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            found.unmarked += 1;
+            continue;
+        }
+        let marker = session::read(&path, MARKER_LIMIT)
+            .and_then(|raw| Marker::parse(&raw))
+            .and_then(|marker| {
+                if dir.file_name().and_then(|name| name.to_str()) == Some(&marker.repo_id) {
+                    Ok(marker)
+                } else {
+                    Err("marker repo id differs from its namespace".into())
+                }
+            });
+        found.markers.push((dir, marker));
+    }
+    Ok(found)
+}
 
 #[derive(Serialize)]
 pub struct Placement {
@@ -86,7 +197,7 @@ impl Placement {
             )
         });
         model::id(&repo_id)?;
-        let root = install::home()?.join(".forge/worktrees").join(&repo_id);
+        let root = namespace_root()?.join(&repo_id);
         if !root.is_absolute()
             || root
                 .components()
@@ -106,7 +217,7 @@ impl Placement {
         };
         match marker.symlink_metadata() {
             Ok(_) => {
-                let raw = session::read(&marker, 16384)?;
+                let raw = session::read(&marker, MARKER_LIMIT)?;
                 if raw.trim_end() != result.marker()?.trim_end() {
                     return Err(format!("repository marker mismatch: {}", marker.display()));
                 }
@@ -137,7 +248,7 @@ impl Placement {
             }
         }
         Ok(format!(
-            "# FORGE repository identity\n\n- **Repo-id:** `{}`\n- **Primary checkout (MAIN):** `{}`\n- **Git common directory:** `{}`\n",
+            "{HEADING}\n\n{REPO_ID}{}`\n{PRIMARY}{}`\n{COMMON}{}`\n",
             self.repo_id,
             self.primary.display(),
             self.common.display()
@@ -186,4 +297,91 @@ pub fn registered(repo: &Repo, tree: &Worktree) -> Result<Repo> {
         return Err(format!("worktree identity mismatch: {}", tree.path));
     }
     Ok(checkout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placement(root: &Path) -> Placement {
+        Placement {
+            repo_id: "app".into(),
+            primary: PathBuf::from("/work/app"),
+            common: PathBuf::from("/work/app/.git"),
+            root: root.join("app"),
+            bound: false,
+        }
+    }
+
+    #[test]
+    fn marker_round_trips_through_the_reader() {
+        let written = placement(Path::new("/home/u/.forge/worktrees"))
+            .marker()
+            .unwrap();
+        assert_eq!(
+            Marker::parse(&written).unwrap(),
+            Marker {
+                repo_id: "app".into(),
+                primary: PathBuf::from("/work/app"),
+                common: PathBuf::from("/work/app/.git"),
+            }
+        );
+    }
+
+    #[test]
+    fn malformed_markers_are_rejected() {
+        let good = placement(Path::new("/r")).marker().unwrap();
+        let cases = [
+            (
+                good.replace("# FORGE repository identity", "# Other"),
+                "heading",
+            ),
+            (good.replace("- **Repo-id:** `app`\n", ""), "incomplete"),
+            (good.clone() + "- **Repo-id:** `app`\n", "repeated"),
+            (good.clone() + "- **Owner:** `someone`\n", "unknown"),
+            (good.replace("`/work/app`", "`work/app`"), "absolute"),
+            (good.replace("`/work/app`", "`/work/../app`"), "absolute"),
+            (good.replace("`/work/app`", "``"), "malformed"),
+            (good.replace("`app`", "`../app`"), "invalid identifier"),
+        ];
+        for (raw, needle) in cases {
+            let error = Marker::parse(&raw).unwrap_err();
+            assert!(error.contains(needle), "{needle}: {error}");
+        }
+    }
+
+    #[test]
+    fn namespaces_lists_markers_and_counts_unmarked_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("worktrees");
+        assert_eq!(namespaces(&root).unwrap().markers.len(), 0);
+        fs::create_dir_all(root.join("app")).unwrap();
+        fs::write(
+            root.join("app").join(MARKER),
+            placement(&root).marker().unwrap(),
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("legacy/batch-1")).unwrap();
+        fs::create_dir_all(root.join("other")).unwrap();
+        fs::write(
+            root.join("other").join(MARKER),
+            placement(&root).marker().unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join("stray-file"), "").unwrap();
+        let before = fs::read_dir(&root).unwrap().count();
+        let found = namespaces(&root).unwrap();
+        assert_eq!(found.unmarked, 1);
+        assert_eq!(found.markers.len(), 2);
+        assert_eq!(found.markers[0].0, root.join("app"));
+        assert_eq!(found.markers[0].1.as_ref().unwrap().repo_id, "app");
+        assert!(
+            found.markers[1]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("differs from its namespace")
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), before);
+    }
 }

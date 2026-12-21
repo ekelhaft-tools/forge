@@ -44,12 +44,22 @@ pub fn now() -> Result<String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn verdict_phase(report: &str) -> &'static str {
-    let verdict = report
+/// The raw verdict of a validation report (`ok`, `warnings` or `errors`).
+pub fn verdict(report: &str) -> Option<&str> {
+    report
         .lines()
         .find_map(|s| s.strip_prefix("Verdict:"))
-        .map(|s| s.trim().trim_matches(['*', '`']));
-    if matches!(verdict, Some("ok" | "warnings")) {
+        .map(|s| s.trim().trim_matches(['*', '`']))
+}
+
+/// Whether the report was recorded by `validate --apply`; other reports are
+/// historical and bind nothing.
+pub fn is_bound(report: &str) -> bool {
+    report.starts_with(validation::MARKER)
+}
+
+pub fn verdict_phase(report: &str) -> &'static str {
+    if matches!(verdict(report), Some("ok" | "warnings")) {
         "validated"
     } else {
         "invalid"
@@ -324,7 +334,7 @@ pub fn local(repo: &Repo, id: &str) -> Result<State> {
 pub fn committed(repo: &Repo, blobs: &mut Blobs, id: &str, rev: &str) -> Result<Option<State>> {
     let dir = session::prefix(id);
     let validation = blobs.read(rev, &format!("{dir}/validation.md"), PLAN_LIMIT)?;
-    let bound = validation.is_some_and(|v| v.starts_with(validation::MARKER));
+    let bound = validation.as_deref().is_some_and(is_bound);
     let names = if bound {
         session::event_names(repo, rev, id, true)?
     } else {
@@ -382,4 +392,32 @@ pub fn requires_markdown(repo: &Repo, revision: &str) -> Result<bool> {
     let contract =
         Blobs::open(&repo.root)?.read(revision, ".forge/workflows/README.md", PLAN_LIMIT)?;
     Ok(contract.is_some_and(|s| s.contains("plan.md") && s.contains("validation.md")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verdict_reads_the_raw_value() {
+        for (report, expected) in [
+            ("# Validation\n\nVerdict: **ok**\n", Some("ok")),
+            ("Verdict: **warnings**\n", Some("warnings")),
+            ("Verdict: `errors`\n", Some("errors")),
+            ("Verdict:   ok  \n", Some("ok")),
+            ("# Validation\n\nNo verdict here.\n", None),
+        ] {
+            assert_eq!(verdict(report), expected, "{report:?}");
+        }
+        assert_eq!(verdict_phase("Verdict: **warnings**\n"), "validated");
+        assert_eq!(verdict_phase("Verdict: **errors**\n"), "invalid");
+        assert_eq!(verdict_phase("no verdict"), "invalid");
+    }
+
+    #[test]
+    fn only_recorded_reports_are_bound() {
+        let recorded = format!("{}# Validation\n\nVerdict: **ok**\n", validation::MARKER);
+        assert!(is_bound(&recorded));
+        assert!(!is_bound("# Validation\n\nVerdict: **ok**\n"));
+    }
 }

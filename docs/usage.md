@@ -327,6 +327,74 @@ pass. There are no clocks, telemetry, token estimates or external calls.
 `report [SESSION]` renders Markdown for a PR, or structured data plus the
 Markdown with `--json`. It does not publish anything.
 
+### What waits on you
+
+```sh
+"$F" inbox
+"$F" inbox --json
+"$F" inbox --repo ../player --only
+```
+
+```text
+approve · player/playback · 2026-03-02 · validated plan awaits approval
+  forge validate playback
+handoff · shop/checkout · 2026-03-04 · complete; open the pull request
+  forge report checkout
+2 waiting · 2 repositories
+```
+
+`inbox` lists, across your local repositories, every session or task that
+needs a decision or an action from a person. Run each printed `forge …` line
+inside that repository; `--json` carries its `checkout` path and `args`.
+
+Repositories come from three places:
+
+- every namespace under `~/.forge/worktrees` with a `.forge-repository.md`
+  marker, which FORGE writes when it places a dispatcher. A marker that cannot
+  be read, or names another repo id than its directory, lists the namespace
+  as `error`. Directories without a marker are counted in `skipped.unmarked`;
+- the checkout given by `-C` (default: the current directory), when it is
+  inside Git;
+- each `--repo PATH`. A path that is not a Git checkout fails the command.
+
+`--only` skips the namespaces. Checkouts that share a Git common directory
+count once, so a linked worktree and its primary checkout are one repository.
+Text output names a repository by its repo id, else by its primary checkout's
+directory name, and prints no absolute paths. A repository is `ok`, `missing`
+(the recorded primary checkout is gone), `moved` (another repository lives
+there now) or `error` (see its `error` field); only `ok` repositories are read.
+
+| Kind | Asks you to | Inspect with |
+| ---- | ----------- | ------------ |
+| `approve` | approve a validated plan or a published native plan | `validate SESSION`, `status SESSION` |
+| `acknowledge_warnings` | read the warnings, then approve with `--ack-warnings` | `validate SESSION` |
+| `choose_direction` | pick an option from the committed brainstorm | `artifact show SESSION brainstorm` |
+| `resolve` | clear a hold, blocker, failed validation or unreadable session, or an uncommitted or unreadable dispatcher checkout | `next SESSION`, `status SESSION`, `validate SESSION` |
+| `resume` | resume a paused session | `status SESSION` |
+| `revalidate` | validate again after the plan changed | `validate SESSION` |
+| `changes_requested` | follow up on changes a reviewer requested for a task | `context SESSION --task ID` |
+| `integrate` | integrate reviewed and verified work of a native session | `next SESSION --task ID` |
+| `handoff` | open the pull request of a complete Markdown session, or hand off and archive a native one | `report SESSION` |
+
+Items are ordered by this table, then by the oldest dispatcher commit. Work
+that waits on an agent is not listed: research, an unvalidated plan, a native
+draft, and claimed, submitted or delegated tasks. Archived and aborted
+sessions are not listed either. Historical records (legacy plans, unbound
+validation reports that `validate --apply` did not write, legacy executing or
+merged sessions) only add to the repository's `historical` count. A Markdown
+session whose pull request handoff is recorded gets no `handoff` item, since
+execution archives it; a hold, blocker or uncommitted dispatcher change still
+shows as `resolve`.
+
+`inbox` reads committed `forge/<session>/session` refs, as `status` does
+(`"scope":"local_committed_refs"`). Its one live check asks whether an open
+session's registered dispatcher checkout has uncommitted changes. Task
+checkouts are never opened. Dates are committer dates; there is no clock, so
+the same refs give the same output. The command is read-only: it takes no
+lock, writes no file, refreshes no Git index and makes no network call. It
+exits 0 whenever it runs, with or without items and with unavailable
+repositories; only a command error such as a non-Git `--repo` fails.
+
 ### Historical sessions
 
 Discovery of an existing `plan.md` grants no execution rights.

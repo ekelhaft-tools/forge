@@ -75,6 +75,7 @@ supports it, so the model does not start them on its own.
 ## Example
 
 ```sh
+forge inbox                                # what waits on you across your repositories
 forge next --json                          # what can run now, and what blocks it
 forge context playback --task T2           # compact handoff for one task
 forge execute playback --recursive --json  # preview the next step of an approved plan

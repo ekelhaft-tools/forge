@@ -6,6 +6,7 @@ mod events;
 mod evidence;
 mod git;
 mod graph;
+mod inbox;
 mod install;
 mod legacy;
 mod migrate;
@@ -149,6 +150,15 @@ enum Command {
         session: Option<String>,
         #[arg(long, requires = "session")]
         task: Option<String>,
+    },
+    /// List what waits on a person across your repositories. Read-only.
+    Inbox {
+        /// Also inspect this repository (repeatable).
+        #[arg(long = "repo", value_name = "PATH")]
+        repos: Vec<PathBuf>,
+        /// Skip FORGE namespace discovery; inspect only -C and --repo.
+        #[arg(long)]
+        only: bool,
     },
     /// Give an agent a compact handoff; infer the session from the branch.
     Context {
@@ -375,6 +385,7 @@ fn main() -> std::process::ExitCode {
         }
         Command::Status { session: None } => context::status(dir, cli.json),
         Command::Overlaps { session, task } => context::overlaps(dir, session, task, cli.json),
+        Command::Inbox { repos, only } => inbox::run(dir, &repos, only, cli.json),
         Command::Worktrees => {
             git::Repo::open(dir).and_then(|repo| context::worktrees(&repo, cli.json))
         }
