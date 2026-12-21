@@ -101,7 +101,7 @@ forge install <span data-agent="id">claude</span> --check</pre></div>
         <p>A session is one piece of work with its own branch, <code>forge/&lt;id&gt;/session</code>. Your agent drafts, FORGE records and checks, and you decide at the marked gates.</p>
         <ol class="flow">
           <li><div class="node"></div><div><h3>Brainstorm <code class="cmd" data-entry="brainstorm">/forge-brainstorm</code></h3><p>Your agent lays out materially different options with their costs and records them in <code>brainstorm.md</code>. No code yet.</p><p class="gate">You pick a direction.</p></div></li>
-          <li><div class="node"></div><div><h3>Research <code class="cmd" data-entry="research">/forge-research</code></h3><p>It reads the code for the chosen option and records the direction, a code map with paths and lines, and open questions in <code>research.md</code>.</p></div></li>
+          <li><div class="node"></div><div><h3>Research <code class="cmd" data-entry="research">/forge-research</code></h3><p>It reads the code for the chosen option and records the direction, a code map with paths and lines, and open questions in <code>research.md</code>. For small work, both can go into <code>brainstorm.md</code> once you have chosen.</p></div></li>
           <li><div class="node"></div><div><h3>Plan <code class="cmd" data-entry="plan">/forge-plan</code></h3><p>Typed tasks with exact files, a test beside every implementation, and ordered batches in <code>plan.md</code>.</p></div></li>
           <li><div class="node"></div><div><h3>Validate <code class="cmd" data-entry="validate">/forge-validate</code></h3><p>FORGE checks the plan and records <code>validation.md</code>. Errors stop the session.</p><p class="gate">You acknowledge any warnings.</p></div></li>
           <li class="is-gate"><div class="node"></div><div><h3>Approve</h3><p>Approval pins the exact plan, its verdict and the base commit. Nothing runs before it.</p><div class="code"><pre data-copy>forge approve SESSION --base BASE --digest DIGEST --by YOU</pre></div><p class="gate">Only you approve.</p></div></li>
@@ -114,7 +114,7 @@ forge install <span data-agent="id">claude</span> --check</pre></div>
               <circle class="task" cx="200" cy="20" r="5"/><circle class="task" cx="270" cy="20" r="5"/><circle class="task" cx="220" cy="100" r="5"/><circle class="task" cx="300" cy="100" r="5"/>
               <text x="160" y="12">T1 · src/playlist.rs</text><text x="160" y="118">T2 · tests/playlist.rs</text><text x="455" y="52">session</text>
             </svg></div></li>
-          <li><div class="node"></div><div><h3>Verify and review</h3><p>Checks run against the submitted revision. A reviewer who is not the author approves the patch or sends it back.</p></div></li>
+          <li><div class="node"></div><div><h3>Verify and review</h3><p>Checks run against the submitted revision. A reviewer who is not the author approves the patch or sends it back. Under the cross-family rule, it must come from another model family.</p></div></li>
           <li><div class="node"></div><div><h3>Integrate</h3><p>Reviewed revisions merge into the session branch, and the next batch starts from there.</p></div></li>
           <li class="is-gate"><div class="node"></div><div><h3>Hand off</h3><p>Your agent opens a pull request against your default branch. FORGE records it and archives the session.</p><p class="gate">You merge.</p></div></li>
         </ol>
@@ -200,6 +200,9 @@ Describe the supported formats.
           <li><strong>Parallel means disjoint.</strong> Use <code>parallel</code> only when tasks touch different files. <code>sequential</code> runs rows in order.</li>
           <li><strong>Dependencies point backwards.</strong> A task depends only on tasks in earlier batches, and each task appears once.</li>
           <li><strong>One branch if you prefer.</strong> Approve with <code>--single-branch</code> and every batch runs in order on the session branch, without task worktrees.</li>
+          <li><strong>Stay within the budget.</strong> By default a plan holds at most 15 tasks and 64 KiB, its checks 20 fences and 32 KiB. A committed <code>.forge/budget.toml</code> changes the limits. An excess is a warning you acknowledge; smaller plans or child sessions are better.</li>
+          <li><strong>Say how hard a task is.</strong> <code>- **Effort**: mechanical</code> or <code>judgement</code> travels to your agent with the task, so it can pick a model. FORGE never acts on it.</li>
+          <li><strong>Ask for a second model family.</strong> A <code>- **Review**: cross-family</code> line under the plan title, or a committed <code>.forge/review.toml</code>, requires the approving reviewer to report another model family than the author. FORGE compares the reported names and never guesses them from a model.</li>
         </ul>
       </section>
 
@@ -234,11 +237,13 @@ forge checks SESSION --apply --digest DIGEST --json</pre></div>
         <h2 id="oriented-title">Ask Git, not memory.</h2>
         <p>These commands only read and change nothing. Add <code>--json</code> when an agent reads the answer.</p>
         <dl class="commands">
+          <div><dt><code>forge inbox</code></dt><dd>Everything that waits on you, across all your local repositories, with the command to run.</dd></div>
           <div><dt><code>forge next</code></dt><dd>What can run now, and what blocks it.</dd></div>
           <div><dt><code>forge status</code></dt><dd>Every session in this clone; name one for its whole plan.</dd></div>
           <div><dt><code>forge context SESSION --task T2</code></dt><dd>A compact handoff that fits in an agent's context.</dd></div>
           <div><dt><code>forge diff SESSION</code></dt><dd>Changes against the baseline, scope leaks and missed promises.</dd></div>
-          <div><dt><code>forge analytics</code></dt><dd>Peak parallel claims, requested changes, failed checks and the longest chain.</dd></div>
+          <div><dt><code>forge overlaps</code></dt><dd>Which open sessions claim the same files, before their tasks block each other.</dd></div>
+          <div><dt><code>forge analytics</code></dt><dd>Peak parallel claims, requested changes, failed checks and the longest chain, plus tokens and cost per task and model where your agent reported them.</dd></div>
           <div><dt><code>forge report SESSION</code></dt><dd>A Markdown summary for the pull request. It publishes nothing.</dd></div>
           <div><dt><code>forge reconcile</code></dt><dd>Finds missing, dirty or diverged work after an interruption.</dd></div>
           <div><dt><code>forge worktrees</code></dt><dd>Classifies every checkout by branch and session.</dd></div>

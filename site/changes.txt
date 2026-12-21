@@ -1,7 +1,40 @@
-FORGE 0.3.4 — Antigravity CLI, signed release tags and a licence
+FORGE 0.4.0 — See what waits and what overlaps, and what each task cost
 Source revision: {{REVISION}}
 Update: https://forge.ekelhaft.tools/update.txt
 Install: https://forge.ekelhaft.tools/ai-install.txt
+
+forge inbox lists, across your local repositories, every session or task
+that waits on a person: a direction to choose, a plan to approve, warnings
+to acknowledge, work to integrate or a pull request to open. Each item
+names the forge command to run. It is read-only and offline.
+
+forge overlaps compares the declared scope of open sessions across all
+local session refs and shows which tasks would block each other's claims,
+before anyone claims them. Use --task to ask about one task.
+
+A harness may now report the model and token usage with each execute reply.
+forge analytics keeps input, output, cache read and cache write tokens
+apart, ranks the largest replies and tasks per kind and compares models.
+A missing figure shows as not reported, never as zero. Costs come from the
+harness or from a local price list with --prices FILE; FORGE ships and
+fetches no prices.
+
+An optional cross-family rule, from a committed .forge/review.toml or a
+plan's Review line, requires that the approving reviewer reports another
+model family than the implementer. The file maps actor IDs to families;
+FORGE compares strings only and never derives a family from a model name.
+Tasks may carry an Effort hint, mechanical or judgement, which FORGE passes
+on without acting on it.
+
+validate weighs each plan against a repository budget in .forge/budget.toml
+for plan size, checks size, tasks and checks. An excess is a warning that
+needs --ack-warnings. Small work may put the chosen direction and code map
+into brainstorm.md and skip research.md.
+
+Sessions that record usage or a model family cannot be read by FORGE 0.3.x.
+Update every checkout that works on them. Existing plans, histories, request
+IDs and digests are unchanged. Reinstall the harness adapters after the
+update; their workflow skill describes the new reply fields.
 
 forge install antigravity (alias agy) installs the FORGE skills for
 Google's Antigravity CLI: .agents/skills/ in a project, shared with Codex,
