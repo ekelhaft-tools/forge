@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest a change to how FORGE plans, hands off or integrates work.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What gets in your way?
+      description: Describe the situation first, before any solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: A command, flag, plan field or behaviour. Mention which coding agents it affects.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do today instead?

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/ekelhaft-tools/forge/security/policy
+    about: Write to security@ekelhaft.tools. Please never open a public issue for a security problem.
+  - name: Field guide and FAQ
+    url: https://forge.ekelhaft.tools/docs/
+    about: Install, a session end to end, plans, checks and answers to common questions.

@@ -1,9 +1,46 @@
-# FORGE
+<p align="center">
+  <a href="https://forge.ekelhaft.tools/"><img src=".github/assets/banner.svg" alt="FORGE. Parallel agents, one Git history." width="100%"></a>
+</p>
+
+<p align="center">
+  <a href="https://forge.ekelhaft.tools/docs/"><b>Field guide</b></a> ·
+  <a href="https://forge.ekelhaft.tools/ai-install.txt">Install</a> ·
+  <a href="docs/usage.md">CLI manual</a> ·
+  <a href="https://forge.ekelhaft.tools/changes.txt">Changelog</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
 
 FORGE gives parallel coding agents isolated Git worktrees, exact file scope
 and a handoff tied to a Git revision. One local Rust CLI, no service: Git is
-the only runtime dependency. It works with OpenCode, Claude Code, Codex,
-Cursor, Gemini CLI, Antigravity CLI, GitHub Copilot and Kiro.
+the only runtime dependency.
+
+## Why FORGE
+
+One agent in one checkout is easy. Run three at once and they edit the same
+files, forget what was agreed and leave you a pile of branches to untangle.
+
+| Without FORGE | With FORGE |
+| --- | --- |
+| Agents overwrite each other's files. | Each task owns its files and runs in its own worktree. Submissions outside that scope are rejected. |
+| Context is lost between sessions, models and people. | Any agent picks up a task from a compact brief in Git. |
+| Nobody knows which plan was approved. | Approval pins one plan digest on one base commit. |
+| "Done" means the agent said so. | A task counts once its checks ran on the submitted revision and another reviewer approved it. |
+| A crash loses the run. | Every decision is a commit. Run the same command again to resume. |
+| One more platform to host and trust. | One local binary. No account, no daemon, no telemetry. |
+
+## How a session runs
+
+```mermaid
+flowchart LR
+  brainstorm --> research --> plan --> validate --> approve{{you approve}}
+  approve --> T1["T1 · own worktree"] & T2["T2 · own worktree"]
+  T1 & T2 --> review["checks + review"] --> integrate --> pr{{pull request}}
+  classDef gate fill:#0d1a14,stroke:#39ff9f,color:#39ff9f
+  class approve,pr gate
+```
+
+You decide at the gates. Your agent drafts, FORGE records every step on
+`forge/<session>/session` and hands out work batch by batch.
 
 ## Install
 
@@ -14,9 +51,26 @@ writes one. To build from source instead, use Rust 1.95+:
 
 ```sh
 cargo build --locked --release
-target/release/forge install claude --dry-run   # or opencode, codex, cursor, gemini, antigravity, copilot, kiro
+target/release/forge install claude --dry-run   # preview
 target/release/forge install claude
 ```
+
+## Works with
+
+| Agent | `forge install` | Start a session |
+| --- | --- | --- |
+| OpenCode | `opencode` | `/forge-execute SESSION` |
+| Claude Code | `claude` | `/forge-execute SESSION` |
+| Codex | `codex` | `$forge-execute SESSION` |
+| Cursor | `cursor` | `/forge-execute SESSION` |
+| Gemini CLI | `gemini` | `/forge-execute SESSION` |
+| Antigravity CLI | `antigravity` | `/forge-execute SESSION` |
+| GitHub Copilot | `copilot` | `/forge-execute SESSION` |
+| Kiro | `kiro` | `/forge-execute SESSION` |
+
+Every agent gets the same eleven entries and the `forge-workflow` skill.
+`forge-execute` and `forge-abort` are marked user-only wherever the agent
+supports it, so the model does not start them on its own.
 
 ## Example
 
@@ -26,12 +80,11 @@ forge context playback --task T2           # compact handoff for one task
 forge execute playback --recursive --json  # preview the next step of an approved plan
 ```
 
-Inside a harness, the installed `forge-context` and `forge-execute` entries run
-these commands for you.
+## Documentation
 
-## More
-
-- [Manual](docs/usage.md): sessions, artifacts, checks, migration and updates
+- [Field guide](https://forge.ekelhaft.tools/docs/): install, a session end to
+  end, plans, checks and FAQ
+- [CLI manual](docs/usage.md): every command, flag and contract
 - [Design](docs/design.md) and [release process](docs/release.md)
 - [Security policy](SECURITY.md)
 

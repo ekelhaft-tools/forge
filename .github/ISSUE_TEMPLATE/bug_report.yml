@@ -1,0 +1,50 @@
+name: Bug report
+description: FORGE did something it should not do, or refused something it should do.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Security problems go to security@ekelhaft.tools, never into a public issue** (see SECURITY.md).
+        Remove paths, names or plan contents you do not want to publish.
+  - type: input
+    id: version
+    attributes:
+      label: FORGE version
+      description: "`forge --version` and the source revision from the last line of `forge --help`."
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Coding agent
+      options: [OpenCode, Claude Code, Codex, Cursor, Gemini CLI, Antigravity CLI, GitHub Copilot, Kiro, None (CLI only)]
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and Git version
+      placeholder: macOS 26.2, git 2.52.0
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The commands you ran, in order. A minimal plan or repository helps most.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The `--json` output of the failing command, if there is one.
+      render: json
