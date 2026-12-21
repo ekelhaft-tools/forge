@@ -1,0 +1,5 @@
+Contact: mailto:security@ekelhaft.tools
+Expires: 2027-12-21T00:00:00.000Z
+Preferred-Languages: en, de
+Canonical: https://forge.ekelhaft.tools/.well-known/security.txt
+Policy: https://github.com/ekelhaft-tools/forge/blob/main/SECURITY.md

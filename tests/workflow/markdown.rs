@@ -1,0 +1,938 @@
+use super::{Driver, Value, commit, fs, git, json};
+use std::path::Path;
+
+// Same non-redundant dependency shape as the reviewed dispatcher:
+// T5 depends on T2 only, but B2 also contains T3 and T4.
+const PLAN: &str = r#"# Plan — demo
+
+## Summary
+
+Document a tested change.
+
+## Tasks
+
+### T1: Add a foundation
+
+- **Status**: pending
+- **Category**: implementation
+- **Depends on**: none
+- **Files**: `foundation`
+
+Provide a foundation.
+
+Tests included: exercise a fresh run and a repeated run.
+Compare the two results for equality.
+
+### T2: Change the behavior
+
+- **Status**: pending
+- **Category**: implementation
+- **Depends on**: T1
+- **Files**: `behavior`
+
+Respect the new contract.
+
+### T3: Check the behavior
+
+- **Status**: pending
+- **Category**: test
+- **Depends on**: T1
+- **Files**: `behavior-test`
+
+Cover the new contract.
+
+### T4: Check the limits
+
+- **Status**: pending
+- **Category**: test
+- **Depends on**: T1
+- **Files**: `limits`
+
+Exercise the boundary.
+
+### T5: Deliver the result
+
+- **Status**: pending
+- **Category**: implementation
+- **Depends on**: T2
+- **Files**: `delivery`, `another`
+
+Complete the release.
+
+Tests included: check a fresh installation.
+
+### T6: Record the release
+
+- **Status**: pending
+- **Category**: docs
+- **Depends on**: T3
+- **Files**: `.forge/sessions/demo/handoff.md`
+
+Document the user-visible result.
+
+## Execution batches
+
+| Batch | Tasks | Strategy | Notes |
+| ----- | ----- | -------- | ----- |
+| B1 | T1 | sequential | first |
+| B2 | T2, T3, T4 | parallel | concurrent |
+| B3 | T5, T6 | sequential | ordered even without a DAG edge |
+"#;
+
+impl Driver {
+    fn prepare_md(&self, plan: &str) -> String {
+        let base = git(&self.repo.root, &["rev-parse", "HEAD"]);
+        let input = self.repo.root.with_file_name("input.md");
+        for (phase, raw) in [
+            (
+                "brainstorm",
+                "# Brainstorm\n\n## Options\n\n### Option A: Small\n\n### Option B: Large\n",
+            ),
+            (
+                "research",
+                "# Research\n\n## Chosen direction\n\nA as selected by the owner.\n\n## Code map\n\n- `base` — entry point.\n",
+            ),
+            ("plan", plan),
+        ] {
+            fs::write(&input, raw).unwrap();
+            let args = [phase, "demo", "--file", input.to_str().unwrap(), "--apply"];
+            self.repo.run(&args);
+            self.repo.fails(&args, "preserving");
+            commit(&self.repo.root);
+        }
+        base
+    }
+
+    fn authorized(&self, single: bool) -> Value {
+        self.authorize_plan(PLAN, single)
+    }
+
+    fn authorize_plan(&self, plan: &str, single: bool) -> Value {
+        let base = self.prepare_md(plan);
+        let check = self.repo.run(&["validate", "demo", "--apply"]);
+        assert_eq!(check["verdict"], "ok", "{check}");
+        let digest = check["digest"].as_str().unwrap();
+        commit(&self.repo.root);
+        assert_eq!(self.run()["status"], "blocked");
+        let mut args = vec![
+            "approve", "demo", "--digest", digest, "--base", &base, "--by", "owner",
+        ];
+        if single {
+            args.push("--single-branch");
+        }
+        self.repo.run(&args);
+        assert_eq!(self.run()["status"], "blocked");
+        commit(&self.repo.root);
+        self.run()
+    }
+
+    fn verify_md(&self, request: &Value) -> Value {
+        assert_eq!(request["request"], "verify", "{request}");
+        self.reply(
+            request,
+            json!({"result":"verified","outcome":"pass","receipt":"test:passed"}),
+            None,
+        )
+    }
+}
+
+#[test]
+fn optional_traceability_is_local_metadata_and_never_activates_a_connector() {
+    let d = Driver::new("2", Some("tickets = ['git','branch','unexpected']"));
+    let plan = PLAN.replace("## Tasks", "## Project traceability\n\n| Task | Issues | Contribution |\n| --- | --- | --- |\n| T1 | tracker:project/42, APP-7 | foundation |\n\n## Tasks");
+    let start = d.authorize_plan(&plan, false);
+    let req = &start["requests"][0];
+    assert_eq!(req["issues"], json!(["APP-7", "tracker:project/42"]));
+    let verify = d.implement(req, "tested");
+    let review = d.verify_md(&verify["requests"][0]);
+    let wave = d.review(&review["requests"][0], "approve");
+    assert_eq!(wave["tickets_synced"], false);
+    assert_eq!(wave["requests"][0]["issues"], json!([]));
+    assert_eq!(wave["requests"][0]["brief"], "Respect the new contract.");
+    assert_eq!(git(&d.repo.root, &["branch", "--list", "unexpected"]), "");
+}
+
+#[test]
+fn declared_entry_gate_and_prior_verdict_cannot_be_bypassed() {
+    let d = Driver::new("2", None);
+    let base = d.prepare_md(&format!(
+        "{PLAN}\n**Entry gate.** Require the reviewed upstream handoff.\n"
+    ));
+    let file = d.repo.dir().join("validation.md");
+    fs::write(&file, "# Earlier decision\n\nVerdict: **ok**\n").unwrap();
+    commit(&d.repo.root);
+    let preview = d.repo.run(&["validate", "demo"]);
+    assert_eq!(preview["entry_gate"], true);
+    assert_eq!(preview["batches"][1]["tasks"], json!(["T2", "T3", "T4"]));
+    d.repo.fails(&["validate", "demo", "--apply"], "preserving");
+    let validated = d.repo.run(&[
+        "validate",
+        "demo",
+        "--apply",
+        "--replace",
+        preview["validation_digest"].as_str().unwrap(),
+    ]);
+    commit(&d.repo.root);
+    d.repo.fails(
+        &[
+            "approve",
+            "demo",
+            "--base",
+            &base,
+            "--by",
+            "owner",
+            "--digest",
+            validated["digest"].as_str().unwrap(),
+        ],
+        "gate-receipt",
+    );
+    assert!(!d.repo.dir().join("events").exists());
+    assert_eq!(d.run()["requests"], json!([]));
+}
+
+#[test]
+fn markdown_executes_declared_batches_on_the_correct_branches_then_requires_a_pr() {
+    let d = Driver::new("8", None);
+    let first = d.authorized(false);
+    let req = &first["requests"][0];
+    assert_eq!(req["task"], "T1", "{first}");
+    assert_eq!(req["branch"], "forge/demo/session");
+    assert_eq!(req["worktree"], d.repo.root.to_str().unwrap());
+    assert!(
+        req["tests_included"]
+            .as_str()
+            .unwrap()
+            .ends_with("repeated run. Compare the two results for equality.")
+    );
+    let verify = d.implement(req, "foundation");
+    let review = d.verify_md(&verify["requests"][0]);
+    let wave = d.review(&review["requests"][0], "approve");
+    let tasks = wave["requests"].as_array().unwrap();
+    assert_eq!(tasks.len(), 3, "{wave}");
+    for (req, id) in tasks.iter().zip(["T2", "T3", "T4"]) {
+        assert_eq!(req["batch"], "B2");
+        assert_eq!(req["task"], id);
+        assert!(
+            req["worktree"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("demo/batch-2/{id}"))
+        );
+    }
+    let waiting = d.implement(&tasks[0], "behavior");
+    assert_eq!(waiting["requests"].as_array().unwrap().len(), 2);
+    assert!(
+        waiting["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["request"] == "implement")
+    );
+    assert_eq!(d.repo.run(&["ready", "demo"])["ready"], json!([]));
+    assert_eq!(
+        d.repo.run(&["next", "demo", "--task", "T1"])["tasks"][0]["branch"],
+        "forge/demo/session"
+    );
+    assert_eq!(
+        d.repo.run(&["next", "demo", "--task", "T2"])["tasks"][0]["action"],
+        "wait"
+    );
+    assert_eq!(
+        d.repo.run(&["next", "demo", "--task", "T5"])["tasks"][0]["action"],
+        "wait"
+    );
+    assert_eq!(
+        d.repo.run(&["dispatch", "demo", "--recursive"])["tasks"],
+        json!([])
+    );
+    assert_eq!(
+        d.repo.run(&["next", "demo", "--recursive"])["parallel"],
+        json!([])
+    );
+    d.repo.fails(
+        &[
+            "dispatch",
+            "demo",
+            "--recursive",
+            "--by",
+            "worker",
+            "--apply",
+        ],
+        "execute",
+    );
+    d.repo
+        .fails(&["claim", "demo", "T5", "--by", "worker"], "execute");
+    d.implement(&tasks[2], "limits");
+    let mut wave = d.implement(&tasks[1], "behavior-test");
+    for _ in 0..3 {
+        let verify = wave["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["request"] == "verify")
+            .unwrap();
+        wave = d.verify_md(verify);
+    }
+    for i in 0..3 {
+        wave = d.review(&wave["requests"][0], "approve");
+        if i < 2 {
+            assert_eq!(d.repo.run(&["ready", "demo"])["ready"], json!([]));
+        }
+    }
+    let retire = d.repo.run(&["retire", "demo"]);
+    assert_eq!(retire["moves"].as_array().unwrap().len(), 3);
+    for pair in retire["moves"].as_array().unwrap() {
+        assert!(Path::new(pair[0].as_str().unwrap()).is_dir());
+        assert!(pair[1].as_str().unwrap().contains("/archived/batch-2/"));
+    }
+    d.repo.run(&["retire", "demo", "--apply"]);
+    assert_eq!(d.repo.run(&["retire", "demo"])["moves"], json!([]));
+    for id in ["T5", "T6"] {
+        assert_eq!(wave["requests"].as_array().unwrap().len(), 1, "{wave}");
+        let r = &wave["requests"][0];
+        assert_eq!(r["task"], id);
+        assert_eq!(r["branch"], "forge/demo/session");
+        let verify = d.implement(r, id);
+        let review = d.verify_md(&verify["requests"][0]);
+        wave = d.review(&review["requests"][0], "approve");
+    }
+    let handoff = &wave["requests"][0];
+    assert_eq!(handoff["request"], "handoff");
+    assert_eq!(
+        d.repo.run(&["next", "demo", "--recursive"])["action"],
+        "handoff"
+    );
+    let diff = d.repo.run(&["diff", "demo"]);
+    assert_eq!(diff["missed_promises"], json!(["another"]));
+    assert_eq!(diff["scope_leaks"], json!([]));
+    assert_eq!(diff["tasks"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        fs::read_to_string(d.repo.dir().join("plan.md")).unwrap(),
+        PLAN.replace("**Status**: pending", "**Status**: done")
+    );
+    assert!(!d.repo.dir().join("plan.toml").exists());
+    let result = d.reply(
+        handoff,
+        json!({"result":"handoff","by":"owner","pr":"https://example.invalid/pr/1"}),
+        None,
+    );
+    assert_eq!(result["status"], "done");
+    let status = fs::read_to_string(d.repo.dir().join("status.md")).unwrap();
+    assert_eq!(status.matches("\nbase: ").count(), 1);
+    assert!(status.contains("## Completion") && status.contains("example.invalid/pr/1"));
+    fs::write(d.repo.root.join("undeclared"), "extra").unwrap();
+    let head = commit(&d.repo.root);
+    assert_eq!(
+        d.repo.run(&["diff", "demo"])["scope_leaks"],
+        json!(["undeclared"])
+    );
+    assert_eq!(git(&d.repo.root, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn markdown_delegation_requires_its_own_plan_scope_and_reviewed_handoff() {
+    let d = Driver::new("1", None);
+    let start = d.authorized(false);
+    assert_eq!(start["requests"][0]["task"], "T1");
+    let split = d.repo.run(&[
+        "task", "split", "demo", "T1", "--into", "leaf", "--by", "author", "--apply",
+    ]);
+    commit(&d.repo.root);
+    let path = split["path"].as_str().unwrap();
+    let child = Path::new(path);
+    let dir = child.join(".forge/sessions/leaf");
+    assert!(dir.join("parent.json").exists());
+    assert!(!dir.join("plan.toml").exists());
+    assert_eq!(d.run()["status"], "blocked");
+    let leaf_plan = format!(
+        "{}## Execution batches\n\n| Batch | Tasks | Strategy |\n| --- | --- | --- |\n| B1 | T1 | sequential |\n",
+        PLAN.split_once("### T2:")
+            .unwrap()
+            .0
+            .replace("demo", "leaf")
+    );
+    for file in ["brainstorm.md", "research.md"] {
+        fs::copy(d.repo.dir().join(file), dir.join(file)).unwrap();
+    }
+    fs::write(
+        dir.join("plan.md"),
+        leaf_plan.replace("`foundation`", "`unrelated`"),
+    )
+    .unwrap();
+    let invalid = d.repo.at(child, &["validate", "leaf"]);
+    assert_eq!(invalid["verdict"], "errors", "{invalid}");
+    fs::write(dir.join("plan.md"), leaf_plan).unwrap();
+    let validation = d.repo.at(child, &["validate", "leaf", "--apply"]);
+    assert_eq!(validation["verdict"], "ok", "{validation}");
+    commit(child);
+    d.repo.at(
+        child,
+        &[
+            "approve",
+            "leaf",
+            "--by",
+            "owner",
+            "--base",
+            split["base"].as_str().unwrap(),
+            "--digest",
+            validation["digest"].as_str().unwrap(),
+        ],
+    );
+    commit(child);
+    d.repo
+        .run(&["pause", "demo", "--by", "owner", "--reason", "review"]);
+    commit(&d.repo.root);
+    assert_eq!(
+        d.repo
+            .run(&["execute", "leaf", "--apply", "--by", "author"])["status"],
+        "blocked"
+    );
+    d.repo
+        .run(&["resume", "demo", "--by", "owner", "--reason", "approved"]);
+    commit(&d.repo.root);
+    let wave = d.run();
+    assert_eq!(wave["requests"][0]["session"], "leaf", "{wave}");
+    let nested = d.repo.at(
+        child,
+        &[
+            "task", "split", "leaf", "T1", "--into", "deep", "--by", "author", "--apply",
+        ],
+    );
+    commit(child);
+    let deep = Path::new(nested["path"].as_str().unwrap());
+    let docs = deep.join(".forge/sessions/deep");
+    for file in ["brainstorm.md", "research.md", "plan.md"] {
+        let raw = fs::read_to_string(dir.join(file)).unwrap();
+        fs::write(docs.join(file), raw.replace("leaf", "deep")).unwrap();
+    }
+    fs::write(docs.join("notes.md"), "Independent child assumptions.\n").unwrap();
+    let verdict = d.repo.at(deep, &["validate", "deep", "--apply"]);
+    commit(deep);
+    d.repo.at(
+        deep,
+        &[
+            "approve",
+            "deep",
+            "--by",
+            "owner",
+            "--base",
+            nested["base"].as_str().unwrap(),
+            "--digest",
+            verdict["digest"].as_str().unwrap(),
+        ],
+    );
+    commit(deep);
+    let wave = d.run();
+    assert_eq!(wave["requests"][0]["session"], "deep", "{wave}");
+    let verify = d.implement(&wave["requests"][0], "child change");
+    let review = d.verify_md(&verify["requests"][0]);
+    let handoff = d.review(&review["requests"][0], "approve");
+    let deep_req = &handoff["requests"][0];
+    assert_eq!(deep_req["session"], "deep", "{handoff}");
+    let parent = d.reply(deep_req,json!({"result":"handoff","by":"owner","bypass":"Owner requested a single PR for the entire tree"}),None);
+    let req = &parent["requests"][0];
+    assert_eq!(req["request"], "handoff", "{handoff}");
+    assert_eq!(req["session"], "leaf");
+    let pending = d.repo.run(&["next", "demo", "--recursive"]);
+    assert_eq!(pending["action"], "handoff", "{pending}");
+    assert_eq!(pending["actions"][0]["session"], "leaf");
+    assert!(!d.repo.root.join("foundation").exists());
+    let next = d.reply(req,json!({"result":"handoff","by":"owner","bypass":"Owner requested a single PR for the entire tree"}),None);
+    assert_eq!(next["requests"][0]["task"], "T2", "{next}");
+    assert_eq!(
+        fs::read_to_string(d.repo.root.join("foundation")).unwrap(),
+        "child change"
+    );
+    let diff = d.repo.run(&["diff", "demo"]);
+    assert_eq!(diff["files"], json!(["foundation"]));
+    assert_eq!(diff["scope_leaks"], json!([]));
+    let tree = d.repo.run(&["analytics", "demo", "--recursive"]);
+    assert_eq!(tree["totals"]["leaves"], 6, "{tree}");
+    assert_eq!(tree["totals"]["accepted"], 2);
+}
+
+#[test]
+fn executable_checks_bind_to_the_exact_verification_and_return_a_consumable_reply() {
+    let d = Driver::new("1", None);
+    let plan = PLAN.replace(
+        "`foundation`",
+        "`foundation`, `.forge/sessions/demo/checks.md`",
+    );
+    let start = d.authorize_plan(&plan, false);
+    let args = ["checks", "demo", "--task", "T1"];
+    d.repo.fails(&args, "no pending checks");
+    let input = d.repo.root.with_file_name("code.md");
+    fs::write(&input,"```python\nimport os, pathlib\nassert os.environ['FORGE_TASK'] == 'T1'\nassert pathlib.Path('foundation').read_text() == 'correct'\n```\n").unwrap();
+    let source = input.to_str().unwrap();
+    d.repo.fails(
+        &[
+            "artifact", "add", "demo", "other.md", "--file", source, "--apply",
+        ],
+        "no active implementation",
+    );
+    d.repo.run(&[
+        "artifact",
+        "add",
+        "demo",
+        "checks.md",
+        "--file",
+        source,
+        "--apply",
+    ]);
+    let mut verify = d.implement(&start["requests"][0], "wrong");
+    for outcome in ["fail", "pass"] {
+        let req = &verify["requests"][0];
+        assert_eq!(req["checks_file"], ".forge/sessions/demo/checks.md");
+        let preview = d.repo.run(&args);
+        assert_eq!(preview["request_id"], req["request_id"]);
+        assert_eq!(preview["revision"], req["revision"]);
+        let mut apply = args.to_vec();
+        apply.extend(["--apply", "--digest", preview["digest"].as_str().unwrap()]);
+        let result = d.repo.call(&apply, outcome == "pass");
+        assert_eq!(result["reply"]["outcome"], outcome, "{result}");
+        assert_eq!(result["reply"]["request_id"], req["request_id"]);
+        assert_eq!(d.run()["requests"][0], *req);
+        let next = d.reply(req, result["reply"].clone(), None);
+        d.repo.fails(&apply, "no pending checks");
+        if outcome == "fail" {
+            assert_eq!(next["requests"][0]["request"], "implement");
+            verify = d.implement(&next["requests"][0], "correct");
+        } else {
+            assert_eq!(next["requests"][0]["request"], "review");
+            assert_eq!(
+                next["requests"][0]["checks"]["checks"]["receipt"],
+                result["receipt"]
+            );
+        }
+    }
+}
+
+#[test]
+fn markdown_artifact_edits_pin_attachments_and_invalidate_previous_verdicts() {
+    let d = Driver::new("1", None);
+    let repo = &d.repo;
+    let base = d.prepare_md(PLAN);
+    let input = repo.root.with_file_name("new.md");
+    let source = input.to_str().unwrap();
+    let initial = repo.run(&["artifact", "add", "demo", "validation", "--apply"]);
+    commit(&repo.root);
+    let report = initial["validation_digest"].as_str().unwrap();
+    let raw = "# Reproduce\n```bash\ntest -f foundation\n```\n";
+    fs::write(&input, raw).unwrap();
+    let add = ["md", "create", "demo", "checks", "--file", source];
+    let preview = repo.run(&add);
+    assert!(
+        preview["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+test -f foundation")
+    );
+    assert!(!repo.dir().join("checks.md").exists());
+    let mut apply = add.to_vec();
+    apply.push("--apply");
+    let added = repo.run(&apply);
+    assert_eq!(added["revalidate"], true);
+    repo.fails(&apply, "preserving existing");
+    repo.fails(&["artifact", "remove", "demo", "checks"], "clean committed");
+    commit(&repo.root);
+    let stale = repo.run(&["validate", "demo"]);
+    assert_eq!(stale["phase"], "stale");
+    assert_eq!(repo.run(&["execute", "demo"])["phase"], "stale");
+    assert_eq!(stale["digest"], Value::Null);
+    repo.fails(
+        &[
+            "approve",
+            "demo",
+            "--by",
+            "owner",
+            "--base",
+            &base,
+            "--digest",
+            initial["digest"].as_str().unwrap(),
+        ],
+        "stale",
+    );
+    let shown = repo.run(&["artifact", "show", "demo", "checks.md"]);
+    assert_eq!(shown["content"], raw);
+    assert_eq!(shown["digest"], added["next_digest"]);
+    let list = repo.run(&["artifact", "list", "demo"]);
+    assert_eq!(list["artifacts"].as_array().unwrap().len(), 5);
+    let update = ["artifact", "update", "demo", "checks", "--file", source];
+    fs::write(&input, raw.replace("test -f", "test -s")).unwrap();
+    let change = repo.apply_edit(&update);
+    assert_ne!(change["next_digest"], shown["digest"]);
+    let mut stale_update = update.to_vec();
+    stale_update.extend(["--digest", shown["digest"].as_str().unwrap(), "--apply"]);
+    repo.fails(&stale_update, "stale artifact");
+    commit(&repo.root);
+    let other = repo.root.with_file_name("reader");
+    git(
+        &repo.root,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            other.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let read = repo.at(&other, &["artifact", "read", "demo", "checks"]);
+    assert_eq!(read["local"], false);
+    assert_eq!(read["digest"], change["next_digest"]);
+    repo.fails(
+        &[
+            "-C",
+            other.to_str().unwrap(),
+            "md",
+            "delete",
+            "demo",
+            "checks",
+        ],
+        "matching dispatcher",
+    );
+    repo.fails(
+        &["md", "update", "demo", "validation", "--file", source],
+        "generated",
+    );
+    let verdict = repo.run(&[
+        "md",
+        "update",
+        "demo",
+        "validation",
+        "--digest",
+        report,
+        "--apply",
+    ]);
+    assert_eq!(
+        verdict["attachments"][".forge/sessions/demo/checks.md"],
+        change["next_digest"]
+    );
+    commit(&repo.root);
+    repo.run(&[
+        "approve",
+        "demo",
+        "--by",
+        "owner",
+        "--base",
+        &base,
+        "--digest",
+        verdict["digest"].as_str().unwrap(),
+    ]);
+    commit(&repo.root);
+    let start = d.run();
+    assert_eq!(start["requests"][0]["task"], "T1", "{start}");
+    for file in ["brainstorm", "research", "plan", "validation"] {
+        repo.fails(&["md", "remove", "demo", file], "frozen");
+    }
+    repo.fails(
+        &["md", "remove", "demo", "checks"],
+        "no active implementation",
+    );
+    let verify = d.implement(&start["requests"][0], "tested");
+    let check = repo.run(&["checks", "demo", "--task", "T1"]);
+    assert_eq!(check["request_id"], verify["requests"][0]["request_id"]);
+    let review = d.verify_md(&verify["requests"][0]);
+    d.review(&review["requests"][0], "approve");
+    assert_eq!(repo.run(&["diff", "demo"])["scope_leaks"], json!([]));
+}
+
+#[test]
+fn markdown_crud_preserves_phase_order_history_and_exact_bytes() {
+    let d = Driver::new("1", None);
+    let repo = &d.repo;
+    d.prepare_md(PLAN);
+    let input = repo.root.with_file_name("draft.md");
+    let source = input.to_str().unwrap();
+    for name in ["brainstorm", "research", "plan"] {
+        let show = repo.run(&["md", "show", "demo", name]);
+        let revised = format!(
+            "{}\nA reviewed amendment.\n",
+            show["content"].as_str().unwrap()
+        );
+        fs::write(&input, &revised).unwrap();
+        let applied = repo.apply_edit(&["md", "update", "demo", name, "--file", source]);
+        assert_eq!(applied["digest"], show["digest"]);
+        assert_eq!(repo.run(&["md", "read", "demo", name])["content"], revised);
+        commit(&repo.root);
+    }
+    repo.fails(&["md", "remove", "demo", "research"], "dependent plan.md");
+    repo.fails(
+        &["md", "remove", "demo", "brainstorm"],
+        "dependent research.md",
+    );
+    for name in ["status", "aborted.md"] {
+        repo.fails(
+            &["md", "add", "demo", name, "--file", source],
+            "dispatcher-owned",
+        );
+    }
+    for name in [
+        "../other.md",
+        "sub/file.md",
+        "/absolute.md",
+        "events/evil.md",
+        "..",
+        "STATUS.md",
+    ] {
+        assert!(
+            !repo
+                .invoke(&["md", "add", "demo", name, "--file", source, "--apply"])
+                .status
+                .success()
+        );
+    }
+    let bytes = "## Notes\r\n\r\nüberprüfung  \r\n";
+    fs::write(&input, bytes).unwrap();
+    repo.run(&[
+        "md",
+        "add",
+        "demo",
+        "bench-notes.md",
+        "--file",
+        source,
+        "--apply",
+    ]);
+    assert_eq!(
+        fs::read_to_string(repo.dir().join("bench-notes.md")).unwrap(),
+        bytes
+    );
+    commit(&repo.root);
+    repo.run(&["md", "add", "demo", "validation", "--apply"]);
+    commit(&repo.root);
+    for name in [
+        "bench-notes.md",
+        "validation",
+        "plan",
+        "research",
+        "brainstorm",
+    ] {
+        repo.fails(
+            &["md", "delete", "demo", name, "--apply"],
+            "requires --digest",
+        );
+        let removed = repo.apply_edit(&["md", "delete", "demo", name]);
+        assert_eq!(removed["next_digest"], Value::Null);
+        let path = removed["path"].as_str().unwrap();
+        assert!(!repo.root.join(path).exists());
+        assert!(!git(&repo.root, &["show", &format!("HEAD:{path}")]).is_empty());
+        commit(&repo.root);
+    }
+    assert_eq!(repo.run(&["md", "list", "demo"])["artifacts"], json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn markdown_artifacts_do_not_follow_links() {
+    let d = Driver::new("1", None);
+    let repo = &d.repo;
+    let other = repo.root.with_file_name("outside");
+    fs::create_dir(&other).unwrap();
+    fs::create_dir_all(repo.dir()).unwrap();
+    fs::write(other.join("file.md"), "intact").unwrap();
+    std::os::unix::fs::symlink(other.join("file.md"), repo.dir().join("alias.md")).unwrap();
+    repo.fails(&["md", "show", "demo", "alias"], "invalid or oversized");
+    fs::remove_file(repo.dir().join("alias.md")).unwrap();
+    fs::remove_dir(repo.dir()).unwrap();
+    std::os::unix::fs::symlink(&other, repo.dir()).unwrap();
+    repo.fails(
+        &[
+            "md",
+            "add",
+            "demo",
+            "notes",
+            "--file",
+            other.join("file.md").to_str().unwrap(),
+            "--apply",
+        ],
+        "not a real directory",
+    );
+    assert!(!other.join("notes.md").exists());
+}
+
+#[test]
+fn committed_dispatcher_drift_stops_the_parallel_wave() {
+    let d = Driver::new("2", None);
+    let start = d.authorized(false);
+    let check = d.implement(&start["requests"][0], "reviewed");
+    let review = d.verify_md(&check["requests"][0]);
+    let wave = d.review(&review["requests"][0], "approve");
+    for path in ["unrelated", "foundation", "delivery"] {
+        let file = d.repo.root.join(path);
+        fs::write(&file, "unreviewed").unwrap();
+        commit(&d.repo.root);
+        let blocked = d.run();
+        assert_eq!(blocked["requests"], json!([]));
+        assert!(blocked["blockers"]["demo"].as_str().unwrap().contains(path));
+        if path == "foundation" {
+            fs::write(&file, "reviewed").unwrap();
+        } else {
+            fs::remove_file(file).unwrap();
+        }
+        commit(&d.repo.root);
+    }
+    assert_eq!(d.run()["requests"], wave["requests"]);
+}
+
+#[test]
+fn markdown_replay_stops_on_edited_status_approval_or_plan() {
+    let d = Driver::new("1", None);
+    d.authorized(false);
+    let dir = d.repo.dir();
+    let approval = fs::read_dir(dir.join("events"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .min()
+        .unwrap();
+    for path in [
+        dir.join("status.md"),
+        dir.join("validation.md"),
+        dir.join("plan.md"),
+        dir.join("research.md"),
+        dir.join("brainstorm.md"),
+        approval,
+    ] {
+        let before = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        commit(&d.repo.root);
+        assert!(
+            !d.repo
+                .invoke(&["execute", "demo", "--apply", "--by", "author"])
+                .status
+                .success(),
+            "missing {path:?}"
+        );
+        fs::write(&path, format!("{before}\nmanual edits\n")).unwrap();
+        commit(&d.repo.root);
+        assert!(
+            !d.repo
+                .invoke(&["execute", "demo", "--apply", "--by", "author"])
+                .status
+                .success(),
+            "{path:?}"
+        );
+        fs::write(&path, before).unwrap();
+        commit(&d.repo.root);
+    }
+    assert_eq!(d.run()["requests"][0]["task"], "T1");
+}
+
+#[test]
+fn single_branch_preserves_scope_reviews_and_aborted_work() {
+    let d = Driver::new("8", None);
+    let start = d.authorized(true);
+    let r = &start["requests"][0];
+    fs::write(d.repo.root.join("unrelated"), "keep").unwrap();
+    assert!(
+        d.run()["blockers"]["demo"]
+            .as_str()
+            .unwrap()
+            .contains("does not own")
+    );
+    fs::remove_file(d.repo.root.join("unrelated")).unwrap();
+    let verify = d.implement(r, "first");
+    let review = d.verify_md(&verify["requests"][0]);
+    let redo = d.review(&review["requests"][0], "changes");
+    let verify = d.implement(&redo["requests"][0], "revised");
+    let review = d.verify_md(&verify["requests"][0]);
+    let next = d.review(&review["requests"][0], "approve");
+    assert_eq!(next["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(next["requests"][0]["task"], "T2");
+    assert_eq!(next["requests"][0]["mode"], "B");
+    assert_eq!(next["requests"][0]["branch"], "forge/demo/session");
+    assert_eq!(
+        git(&d.repo.root, &["branch", "--list", "forge/demo/task/*"]),
+        ""
+    );
+    d.repo.run(&[
+        "abort",
+        "demo",
+        "--by",
+        "owner",
+        "--reason",
+        "preserve work",
+    ]);
+    commit(&d.repo.root);
+    assert_eq!(d.run()["phase"], "aborted");
+    assert_eq!(
+        fs::read_to_string(d.repo.root.join("foundation")).unwrap(),
+        "revised"
+    );
+    assert!(
+        fs::read_to_string(d.repo.dir().join("aborted.md"))
+            .unwrap()
+            .contains("1/6 complete")
+    );
+}
+
+#[test]
+fn markdown_warnings_are_acknowledged_on_the_exact_artifacts() {
+    let d = Driver::new("8", None);
+    let base = d.prepare_md(&PLAN.replace("`foundation`", "`missing/foundation`"));
+    let check = d.repo.run(&["validate", "demo", "--apply"]);
+    assert_eq!(check["verdict"], "warnings", "{check}");
+    commit(&d.repo.root);
+    let mut args = vec![
+        "approve",
+        "demo",
+        "--by",
+        "owner",
+        "--base",
+        &base,
+        "--digest",
+        check["digest"].as_str().unwrap(),
+    ];
+    d.repo.fails(&args, "ack-warnings");
+    args.push("--ack-warnings");
+    let file = d.repo.dir().join("research.md");
+    let before = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{before}\nnew constraint")).unwrap();
+    commit(&d.repo.root);
+    d.repo.fails(&args, "stale");
+    fs::write(&file, before).unwrap();
+    commit(&d.repo.root);
+    d.repo.run(&args);
+    commit(&d.repo.root);
+    assert_eq!(d.run()["requests"][0]["task"], "T1");
+    d.repo.fails(&["validate", "demo", "--apply"], "frozen");
+}
+
+#[test]
+fn invalid_plans_get_persisted_findings_and_never_grant_a_claim() {
+    let d = Driver::new("8", None);
+    let base = d.prepare_md(PLAN);
+    for invalid in [
+        PLAN.replace("`limits`", "`behavior-test`"),
+        PLAN.replace("T2, T3, T4", "T2, T4"),
+        PLAN.replace("**Depends on**: T2", "**Depends on**: T6"),
+        PLAN.replace("Tests included: exercise", "Tests missing: exercise"),
+        PLAN.replace("**Depends on**: T2", "**Depends on**: missing"),
+        PLAN.replace("**Category**: docs", "**Category**: tool"),
+        PLAN.replace("**Files**: `foundation`", "**Files**: `../escape`"),
+    ] {
+        fs::write(d.repo.dir().join("plan.md"), &invalid).unwrap();
+        let result = d.repo.run(&["validate", "demo"]);
+        assert_eq!(result["verdict"], "errors", "{result}");
+        assert!(!d.repo.dir().join("validation.md").exists());
+    }
+    let result = d.repo.run(&["validate", "demo", "--apply"]);
+    assert!(
+        fs::read_to_string(d.repo.dir().join("validation.md"))
+            .unwrap()
+            .contains("Verdict: **errors**")
+    );
+    commit(&d.repo.root);
+    d.repo.fails(
+        &[
+            "approve",
+            "demo",
+            "--by",
+            "owner",
+            "--base",
+            &base,
+            "--digest",
+            result["digest"].as_str().unwrap(),
+        ],
+        "expected a literal",
+    );
+    assert_eq!(d.run()["status"], "blocked");
+}

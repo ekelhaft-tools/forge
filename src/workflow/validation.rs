@@ -1,0 +1,473 @@
+use super::{Contract, Documents, hash, now, preparation, read, write};
+use crate::{
+    Result, context,
+    events::State,
+    git::{Blobs, PLAN_LIMIT, Repo},
+    legacy,
+    model::{self, Plan, Strategy},
+    session,
+};
+use serde::Serialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+pub(super) const MARKER: &str = "<!-- forge-validation:1 -->\n";
+
+fn project(id: &str, raw: &str, parent: Option<&str>) -> Result<Plan> {
+    let old = legacy::parse(raw)?;
+    if !old.annotated.is_empty() || !old.notes.is_empty() {
+        return Err(format!("ambiguous plan: {}", old.notes.join("; ")));
+    }
+    if !raw
+        .lines()
+        .any(|l| l.trim().eq_ignore_ascii_case("## Tasks"))
+        || !raw
+            .lines()
+            .any(|l| l.trim().eq_ignore_ascii_case("## Execution batches"))
+    {
+        return Err("missing Tasks or Execution batches section".into());
+    }
+    let mut fence = None;
+    let mut lines = 0;
+    for line in raw.lines() {
+        let inside = fence.is_some();
+        if legacy::fenced(line, &mut fence) && inside && fence.is_some() {
+            lines += 1;
+            if lines > 3 {
+                return Err("move code blocks longer than three lines into research.md".into());
+            }
+        } else {
+            lines = 0;
+        }
+    }
+    let mut plan = Plan {
+        version: 1,
+        title: old.title,
+        hold: None,
+        supersedes: vec![],
+        criteria: vec![],
+        gates: vec![],
+        parent: parent
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|e| format!("invalid parent contract: {e}"))?,
+        migration: None,
+        batches: old.order,
+        tasks: old.tasks,
+    };
+    model::text(&plan.title)?;
+    if let Some(link) = &plan.parent {
+        model::id(&link.session)?;
+        model::id(&link.task)?;
+        crate::git::oid(&link.base)?;
+        blake3::Hash::from_hex(&link.digest).map_err(|_| "invalid parent digest")?;
+    }
+    plan.validate_batches()?;
+    for task in &mut plan.tasks {
+        let name = &task.id;
+        if old.statuses[name] != "pending"
+            || old.descriptions[name].is_empty()
+            || task.owns.is_empty()
+        {
+            return Err(format!(
+                "{name}: expected pending status, files and a description"
+            ));
+        }
+        if !matches!(
+            task.kind.as_str(),
+            "implementation" | "test" | "docs" | "refactor" | "chore"
+        ) {
+            return Err(format!("{name}: unknown category {}", task.kind));
+        }
+        model::unique(&task.owns, "owned path")?;
+        for path in &task.owns {
+            let lower = path.to_ascii_lowercase();
+            if lower == ".forge" || lower.starts_with(".forge/") {
+                let tail = path
+                    .strip_prefix(&format!("{}/", session::prefix(id)))
+                    .unwrap_or_default();
+                if !tail.ends_with(".md")
+                    || tail.contains('/')
+                    || matches!(
+                        tail.to_ascii_lowercase().as_str(),
+                        "plan.md"
+                            | "status.md"
+                            | "validation.md"
+                            | "aborted.md"
+                            | "brainstorm.md"
+                            | "research.md"
+                    )
+                {
+                    return Err(format!("{name}: reserved artifact {path}"));
+                }
+            }
+        }
+        task.brief = Some(old.descriptions[name].clone());
+        task.verify = vec!["checks".into()];
+    }
+    let blockers = plan.execution_blockers();
+    if !blockers.is_empty() {
+        return Err(blockers.join("; "));
+    }
+    Ok(plan)
+}
+
+#[derive(Serialize)]
+struct Finding {
+    severity: &'static str,
+    code: &'static str,
+    task: String,
+    file: String,
+    message: String,
+}
+
+impl Finding {
+    fn error(code: &'static str, message: String) -> Self {
+        Self {
+            severity: "error",
+            code,
+            task: String::new(),
+            file: String::new(),
+            message,
+        }
+    }
+}
+
+fn inspect(repo: &Repo, head: &str, id: &str, docs: &Documents) -> Result<Vec<Finding>> {
+    let mut findings = vec![];
+    if let Err(e) = preparation(&docs.brainstorm, Some(&docs.research)) {
+        findings.push(Finding::error("preparation", e));
+    }
+    let old = match legacy::parse(&docs.plan) {
+        Ok(old) => old,
+        Err(e) => {
+            findings.push(Finding::error("parse", e));
+            return Ok(findings);
+        }
+    };
+    if let Err(e) = super::records::statuses(&docs.plan, &old, |_| "pending") {
+        findings.push(Finding::error("status", e));
+    }
+    for batch in &old.order {
+        if batch.strategy != Strategy::Parallel {
+            continue;
+        }
+        let mut owners = BTreeMap::<_, Vec<_>>::new();
+        for t in old.tasks.iter().filter(|t| batch.tasks.contains(&t.id)) {
+            for file in &t.owns {
+                owners.entry(file).or_default().push(t.id.as_str());
+            }
+        }
+        for (file, tasks) in owners.into_iter().filter(|(_, t)| t.len() > 1) {
+            findings.push(Finding {
+                severity: "error",
+                code: "parallel_conflict",
+                task: tasks.join(", "),
+                file: file.clone(),
+                message: format!("shared file in {}", batch.id),
+            });
+        }
+    }
+    match project(id, &docs.plan, docs.parent.as_deref()) {
+        Err(e) if !e.starts_with("parallel conflict") => findings.push(Finding::error("plan", e)),
+        Ok(plan) if plan.parent.is_some() => {
+            let check = || -> Result<()> {
+                let link = plan.parent.as_ref().ok_or("missing delegation")?;
+                let graph = crate::graph::Graph::open(repo)?;
+                let parent = &graph.node(&link.session)?.state;
+                let p = parent.progress(&link.task)?;
+                if parent.digest != link.digest
+                    || p.child.as_deref() != Some(id)
+                    || p.base.as_ref() != Some(&link.base)
+                {
+                    return Err("parent delegation mismatch; commit the parent event first".into());
+                }
+                repo.ancestor(&link.base, head)?;
+                crate::graph::inherited(parent.plan.task(&link.task)?, &plan)
+            };
+            if let Err(e) = check() {
+                findings.push(Finding::error("delegation", e));
+            }
+        }
+        _ => {}
+    }
+    let raw = repo.run(&["ls-tree", "-d", "-r", "-z", "--name-only", head])?;
+    let dirs: BTreeSet<_> = raw.split_terminator('\0').collect();
+    for task in &old.tasks {
+        for path in &task.owns {
+            if dirs.contains(path.as_str()) {
+                findings.push(Finding::error(
+                    "boundary",
+                    format!("{}: expected a file, found directory {path}", task.id),
+                ));
+            } else if let Some((parent, _)) = path.rsplit_once('/')
+                && !dirs.contains(parent)
+                && !old.creates_directory.contains(&task.id)
+            {
+                findings.push(Finding {
+                    severity: "warning",
+                    code: "new_directory",
+                    task: task.id.clone(),
+                    file: path.clone(),
+                    message: "parent directory absent; review or declare creates_directory: true"
+                        .into(),
+                });
+            }
+        }
+    }
+    Ok(findings)
+}
+
+fn render(
+    id: &str,
+    docs: &Documents,
+    stamp: &str,
+    rows: &[Finding],
+    attachments: &BTreeMap<String, String>,
+) -> (String, &'static str) {
+    let errors = rows.iter().filter(|r| r.severity == "error").count();
+    let warnings = rows.len() - errors;
+    let verdict = if errors > 0 {
+        "errors"
+    } else if warnings > 0 {
+        "warnings"
+    } else {
+        "ok"
+    };
+    let fingerprint = docs.fingerprint(id, &docs.plan);
+    let sha = Sha256::digest(docs.plan.as_bytes());
+    let mut out = format!(
+        "{MARKER}# Validation — {id}\n\nPlan: `{}/plan.md` · {stamp}\n\nPlan SHA-256: `{sha:x}`\n\nInputs: `{fingerprint}`\n\nVerdict: **{verdict}**\n\n",
+        session::prefix(id)
+    );
+    if !attachments.is_empty() {
+        out.push_str(&format!("Attachments (BLAKE3): {}\n\n", json!(attachments)));
+    }
+    out.push_str(
+        "| Severity | Code | Task ID | File | Message |\n| --- | --- | --- | --- | --- |\n",
+    );
+    for r in rows {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            r.severity,
+            r.code,
+            r.task,
+            r.file.replace('|', "\\|"),
+            r.message.replace(['\r', '\n'], " ").replace('|', "\\|")
+        ));
+    }
+    out.push_str(&format!("\n{errors} errors, {warnings} warnings.\n"));
+    (out, verdict)
+}
+
+pub(super) fn check_paths(repo: &Repo, head: &str, id: &str, docs: &Documents) -> Result<()> {
+    let saved = docs.validation.as_deref().ok_or("missing validation.md")?;
+    let stamp = saved
+        .lines()
+        .find(|l| l.starts_with("Plan: "))
+        .and_then(|l| l.split_once(" · "))
+        .ok_or("invalid validation header")?
+        .1;
+    let findings = inspect(repo, head, id, docs)?;
+    let attachments = super::artifacts::attachments(repo, id, Some(head))?;
+    let (rendered, verdict) = render(id, docs, stamp, &findings, &attachments);
+    if saved != rendered || verdict == "errors" {
+        return Err("stale or failed validation; revalidate before approval".into());
+    }
+    Ok(())
+}
+
+fn pinned(report: &str) -> Result<BTreeMap<String, String>> {
+    let mut map = BTreeMap::new();
+    if let Some(raw) = report
+        .lines()
+        .find_map(|s| s.strip_prefix("Attachments (BLAKE3): "))
+    {
+        map = serde_json::from_str(raw).map_err(|e| format!("invalid attachment manifest: {e}"))?;
+    }
+    Ok(map)
+}
+
+fn stale(report: &str, id: &str, docs: &Documents, attachments: &BTreeMap<String, String>) -> bool {
+    let inputs = format!("Inputs: `{}`", docs.fingerprint(id, &docs.plan));
+    report.starts_with(MARKER)
+        && (!report.lines().any(|line| line == inputs)
+            || pinned(report).as_ref() != Ok(attachments))
+}
+
+pub fn committed_phase(repo: &Repo, id: &str, rev: &str, report: &str) -> Result<&'static str> {
+    if report.starts_with(MARKER) {
+        let docs = Documents::committed(&mut Blobs::open(&repo.root)?, id, rev)?;
+        let attachments = super::artifacts::attachments(repo, id, Some(rev))?;
+        if stale(report, id, &docs, &attachments) {
+            return Ok("stale");
+        }
+    }
+    Ok(super::verdict_phase(report))
+}
+
+fn digest(id: &str, docs: &Documents, pending: &str, report: &str) -> String {
+    hash(&format!(
+        "{}:{}",
+        docs.fingerprint(id, pending),
+        hash(report)
+    ))
+}
+
+pub(super) fn validated(id: &str, docs: &Documents, pending: &str) -> Result<State> {
+    let saved = docs.validation.as_deref().ok_or("missing validation.md")?;
+    let fingerprint = docs.fingerprint(id, pending);
+    if !saved.starts_with(MARKER)
+        || !saved
+            .lines()
+            .any(|l| l == format!("Inputs: `{fingerprint}`"))
+    {
+        return Err("stale or unbound validation; review before running validate --apply".into());
+    }
+    let verdict = saved.lines().find_map(|l| {
+        l.strip_prefix("Verdict: **")
+            .and_then(|s| s.strip_suffix("**"))
+    });
+    if !matches!(verdict, Some("ok" | "warnings")) {
+        return Err("validation errors block execution".into());
+    }
+    let plan = project(id, pending, docs.parent.as_deref())?;
+    let mut state = State::new(id, plan, digest(id, docs, pending, saved));
+    state.workflow = Some(Contract {
+        attachments: pinned(saved)?,
+        warnings: verdict == Some("warnings"),
+        entry_gate: pending.to_lowercase().contains("entry gate")
+            || pending.to_lowercase().contains("do not dispatch"),
+        base: String::new(),
+        single_branch: false,
+        handed_off: false,
+    });
+    Ok(state)
+}
+
+pub fn validate(
+    path: &Path,
+    id: &str,
+    apply: bool,
+    replace: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    model::id(id)?;
+    let repo = Repo::open(path)?;
+    let _guard = apply.then(|| session::lock(&repo)).transpose()?;
+    let local = repo.branch == format!("forge/{id}/session");
+    let head = repo.rev(&format!("refs/heads/forge/{id}/session"))?;
+    let mut blobs = Blobs::open(&repo.root)?;
+    let dir = repo.root.join(session::prefix(id));
+    let markdown = if local {
+        dir.join("plan.md").symlink_metadata().is_ok()
+    } else {
+        blobs
+            .read(
+                &head,
+                &format!("{}/plan.md", session::prefix(id)),
+                PLAN_LIMIT,
+            )?
+            .is_some()
+    };
+    if !markdown {
+        if apply {
+            return Err("recording validation requires plan.md".into());
+        }
+        return context::show(path, Some(id.into()), context::Query::Validate, json);
+    }
+    if apply && !local {
+        return Err("record validation on the dispatcher checkout".into());
+    }
+    let docs = if local {
+        session::local_dir(&repo, id, false)?;
+        Documents::load(|name| read(&dir, name))?
+    } else {
+        Documents::committed(&mut blobs, id, &head)?
+    };
+    let managed = docs
+        .validation
+        .as_ref()
+        .is_some_and(|s| s.starts_with(MARKER))
+        && !session::event_names(&repo, &head, id, true)?.is_empty();
+    if managed && !apply {
+        return context::show(path, Some(id.into()), context::Query::Validate, json);
+    }
+    let findings = inspect(&repo, &head, id, &docs)?;
+    let attachments = super::artifacts::attachments(&repo, id, (!local).then_some(head.as_str()))?;
+    let (report, verdict) = render(id, &docs, &now()?, &findings, &attachments);
+    let previous = docs.validation.as_deref().map(hash);
+    if apply {
+        if docs.aborted
+            || docs.status.is_some()
+            || managed
+            || !session::entries(&dir.join("events"))?.is_empty()
+        {
+            return Err("preserve existing session history; validation is frozen".into());
+        }
+        if previous.as_deref() != replace {
+            return Err(
+                "preserving prior validation; review and supply --replace with its current digest"
+                    .into(),
+            );
+        }
+        write(&dir, "validation.md", docs.validation.as_deref(), &report)?;
+    }
+    let saved = if apply {
+        Some(report.as_str())
+    } else {
+        docs.validation.as_deref()
+    };
+    let stale = saved.is_some_and(|s| stale(s, id, &docs, &attachments));
+    let digest = saved
+        .filter(|_| !stale)
+        .map(|s| digest(id, &docs, &docs.plan, s));
+    let phase = if docs.aborted {
+        "aborted"
+    } else if stale {
+        "stale"
+    } else if apply {
+        if verdict == "errors" {
+            "invalid"
+        } else {
+            "validated"
+        }
+    } else if let Some(v) = &docs.validation {
+        super::verdict_phase(v)
+    } else if !docs.research.is_empty() {
+        "planned"
+    } else {
+        "legacy"
+    };
+    let plan = legacy::parse(&docs.plan).ok();
+    let tasks = plan.as_ref().map(|p| p.tasks.len());
+    let batches = plan.as_ref().map(|p| &p.order);
+    let critical_path = plan
+        .as_ref()
+        .map(|p| model::validate_graph(&p.tasks))
+        .transpose()?;
+    let gate = docs.plan.to_lowercase().contains("entry gate")
+        || docs.plan.to_lowercase().contains("do not dispatch");
+    let mut text = report.clone();
+    if stale {
+        text.push_str("Stored validation is stale. Review and replace it before approval.\n");
+    }
+    if let Some(d) = &digest {
+        text.push_str(&format!("Approval digest: {d}\n"));
+    }
+    if !apply && let Some(previous) = &previous {
+        text.push_str(&format!("Existing validation: {previous}\n"));
+    }
+    session::emit(
+        json,
+        json!({"session":id,"revision":head,"source":"plan.md","phase":phase,"verdict":verdict,"findings":findings,
+        "digest":digest,"validation_digest":saved.map(hash),"applied":apply,"stale":stale,"attachments":attachments,
+        "entry_gate":gate,"tasks":tasks,"batches":batches,"critical_path":critical_path}),
+        text,
+    );
+    Ok(())
+}

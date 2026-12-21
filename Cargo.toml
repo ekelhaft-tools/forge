@@ -1,0 +1,22 @@
+[package]
+name = "forge"
+version = "0.3.4"
+edition = "2024"
+rust-version = "1.95"
+description = "Local Git-native workflow and context for software agents"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ekelhaft-tools/forge"
+homepage = "https://forge.ekelhaft.tools/"
+publish = false
+
+[dependencies]
+blake3 = "1.8"
+clap = { version = "4.6", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+# Keep historical evidence object order when checking its recorded digest.
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10.9"
+tempfile = "3.27"
+time = { version = "0.3", features = ["formatting"] }
+toml = { version = "1", default-features = false, features = ["serde", "parse", "display", "std"] }
+toml_edit = "0.25"

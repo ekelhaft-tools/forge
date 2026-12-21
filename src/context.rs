@@ -1,0 +1,775 @@
+use crate::events::{Progress, State};
+use crate::git::{self, Blobs, PLAN_LIMIT, Repo};
+use crate::model::{self, Task};
+use crate::{Result, legacy, session};
+use serde::Serialize;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+struct Inventory {
+    repo: Repo,
+    refs: BTreeMap<String, String>,
+    blobs: Blobs,
+}
+
+impl Inventory {
+    fn open(dir: &Path) -> Result<Self> {
+        // Overlap ref enumeration with checkout resolution and Git startup.
+        std::thread::scope(|scope| {
+            let refs = scope.spawn(|| Repo::refs(dir));
+            let repo = Repo::open(dir)?;
+            let blobs = Blobs::open(dir)?;
+            Ok(Self {
+                repo,
+                refs: refs.join().map_err(|_| "ref lookup failed")??,
+                blobs,
+            })
+        })
+    }
+}
+
+pub enum Query {
+    Status,
+    Validate,
+    Context {
+        task: Option<String>,
+        limit: u8,
+        since: Option<String>,
+    },
+}
+
+const CONTEXT_BYTES: usize = 12 * 1024;
+
+#[derive(Serialize)]
+struct Summary {
+    session: String,
+    revision: String,
+    source: &'static str,
+    phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workflow_phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated: Option<String>,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold: Option<String>,
+    total: usize,
+    counts: BTreeMap<String, usize>,
+    notes: Vec<String>,
+}
+
+impl Summary {
+    fn new(id: &str, rev: &str, source: &'static str, phase: &str) -> Self {
+        Self {
+            session: id.into(),
+            revision: rev.into(),
+            source,
+            phase: phase.into(),
+            workflow_phase: None,
+            updated: None,
+            title: String::new(),
+            hold: None,
+            total: 0,
+            counts: BTreeMap::new(),
+            notes: vec![],
+        }
+    }
+
+    fn print(&self) {
+        let done = self.counts.get("done").copied().unwrap_or_default();
+        println!(
+            "{}\t{}\t{}\t{done}/{}\t{}\t{}",
+            self.session,
+            &self.revision[..8],
+            self.workflow_phase.as_deref().unwrap_or(&self.phase),
+            self.total,
+            self.updated.as_deref().unwrap_or(""),
+            self.notes.join("; ")
+        );
+        self.print_hold();
+    }
+
+    fn print_hold(&self) {
+        if let Some(reason) = &self.hold {
+            println!("Hold: {reason}");
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Row {
+    #[serde(flatten)]
+    task: Task,
+    status: String,
+    batch: Option<String>,
+    progress: Option<Progress>,
+    /// None means that claiming is not a supported operation for this source.
+    ready: Option<bool>,
+    reason: Option<String>,
+}
+
+#[derive(Serialize)]
+struct View {
+    #[serde(skip)]
+    metrics: crate::events::Metrics,
+    #[serde(flatten)]
+    summary: Summary,
+    digest: Option<String>,
+    approved_by: Option<String>,
+    events: usize,
+    last_event: Option<String>,
+    supersedes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<model::Parent>,
+    tasks: Vec<Row>,
+    omitted: usize,
+    references: Vec<String>,
+    status_heading: Option<String>,
+    cursor: Option<String>,
+}
+
+impl View {
+    fn new(summary: Summary) -> Self {
+        Self {
+            summary,
+            metrics: Default::default(),
+            digest: None,
+            approved_by: None,
+            events: 0,
+            last_event: None,
+            supersedes: vec![],
+            parent: None,
+            tasks: vec![],
+            omitted: 0,
+            references: vec![],
+            status_heading: None,
+            cursor: None,
+        }
+    }
+
+    fn push(&mut self, row: Row) {
+        self.summary.total += 1;
+        *self.summary.counts.entry(row.status.clone()).or_default() += 1;
+        self.tasks.push(row);
+    }
+
+    fn native(repo: &Repo, mut state: State, rev: &str, source: &'static str) -> Self {
+        let mut view = Self::new(Summary::new(&state.session, rev, source, state.phase()));
+        view.summary.title = state.plan.title.clone();
+        view.summary.hold = state.plan.hold.clone();
+        let blockers = session::blockers(repo, &state, rev);
+        view.summary.notes.extend(
+            blockers
+                .iter()
+                .filter(|e| !e.starts_with("plan on hold:"))
+                .cloned(),
+        );
+        view.summary
+            .notes
+            .extend(state.paused.iter().chain(&state.aborted).cloned());
+        if let Some(origin) = &state.plan.migration {
+            view.summary.notes.push(format!(
+                "Migrated from {} @ {}; check legacy gates and prior dependencies",
+                origin.source, origin.revision
+            ));
+        }
+        view.digest = Some(state.digest.clone());
+        view.supersedes = state.plan.supersedes.clone();
+        view.parent = state.plan.parent.clone();
+        let availability: Vec<_> = state
+            .plan
+            .tasks
+            .iter()
+            .map(|t| {
+                state.ready(&t.id).and_then(|_| {
+                    if blockers.is_empty() {
+                        Ok(())
+                    } else {
+                        Err("blocked".into())
+                    }
+                })
+            })
+            .collect();
+        view.approved_by = state.approved_by;
+        view.events = state.count;
+        view.metrics = state.metrics;
+        view.last_event = state.last;
+        let batches: BTreeMap<_, _> = state
+            .plan
+            .batches
+            .iter()
+            .flat_map(|b| b.tasks.iter().map(|t| (t, b.id.clone())))
+            .collect();
+        for (task, available) in state.plan.tasks.into_iter().zip(availability) {
+            if let Some(progress) = state.tasks.remove(&task.id) {
+                view.push(Row {
+                    batch: batches.get(&task.id).cloned(),
+                    task,
+                    status: progress.status().into(),
+                    progress: Some(progress),
+                    ready: Some(available.is_ok()),
+                    reason: available.err(),
+                });
+            }
+        }
+        view
+    }
+
+    fn imported(id: &str, rev: &str, raw: &str) -> Result<Self> {
+        let mut old = legacy::parse(raw)?;
+        let mut view = Self::new(Summary::new(id, rev, "plan.md", "legacy"));
+        view.digest = Some(blake3::hash(raw.as_bytes()).to_hex().to_string());
+        view.summary.title = old.title;
+        view.summary.notes = old.notes;
+        for task in old.tasks {
+            view.push(Row {
+                status: old.statuses.remove(&task.id).ok_or("missing task status")?,
+                batch: old.batches.remove(&task.id),
+                task,
+                progress: None,
+                ready: None,
+                reason: None,
+            });
+        }
+        Ok(view)
+    }
+
+    fn compact(&mut self, task: Option<&str>, limit: u8) -> Result<()> {
+        if let Some(name) = task {
+            self.tasks.retain(|row| row.task.id == name);
+            if self.tasks.is_empty() {
+                return Err(format!("unknown task {name}"));
+            }
+        } else {
+            self.tasks.sort_by_key(|row| match row.status.as_str() {
+                "done" | "aborted" | "dropped" | "skipped" => 3,
+                "pending" if row.ready == Some(true) => 1,
+                "pending" => 2,
+                _ => 0,
+            });
+            self.tasks.truncate(limit.into());
+        }
+        let notes = &mut self.summary.notes;
+        for (items, label) in [
+            (&mut self.references, "references"),
+            (&mut self.supersedes, "superseded sessions"),
+        ] {
+            if items.len() > 16 {
+                notes.insert(0, format!("{} more {label}", items.len() - 16));
+                items.truncate(16);
+            }
+        }
+        if notes.len() > 6 {
+            let omitted = notes.len() - 6;
+            notes.truncate(6);
+            notes.push(format!("{omitted} more notes; see full status"));
+        }
+        // Keep task records atomic: in particular, never silently clip `owns`.
+        loop {
+            self.omitted = self.summary.total - self.tasks.len();
+            if serde_json::to_vec(&self).map_err(|e| e.to_string())?.len() < CONTEXT_BYTES {
+                return Ok(());
+            }
+            if self.tasks.len() <= 1 {
+                return Err(format!(
+                    "context exceeds {CONTEXT_BYTES} bytes; use forge status {} --json",
+                    self.summary.session
+                ));
+            }
+            self.tasks.pop();
+        }
+    }
+
+    fn validate(&self, json: bool) -> Result<()> {
+        let s = &self.summary;
+        if s.phase == "no_plan" {
+            return Err(format!("{}: no plan at {}", s.session, s.revision));
+        }
+        if json {
+            println!(
+                "{}",
+                json!({"session":s.session,"revision":s.revision,"source":s.source,"digest":self.digest,"phase":s.phase,"hold":s.hold,"tasks":s.total,"events":self.events,"notes":s.notes})
+            );
+        } else {
+            println!(
+                "valid · {} · {} tasks · {} events · plan {}",
+                s.phase,
+                s.total,
+                self.events,
+                self.digest.as_deref().unwrap_or_default()
+            );
+            s.print_hold();
+            for note in &s.notes {
+                println!("{note}");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn snapshot(repo: &Repo, blobs: &mut Blobs, id: &str, rev: &str) -> Result<View> {
+    model::id(id)?;
+    let dir = session::prefix(id);
+    let native = blobs.read(rev, &format!("{dir}/plan.toml"), PLAN_LIMIT)?;
+    let old = blobs.read(rev, &format!("{dir}/plan.md"), PLAN_LIMIT)?;
+    let mut view = match (native, old) {
+        (Some(_), Some(_)) => Err("both native and legacy plans present".into()),
+        (Some(plan), None) => {
+            return Ok(View::native(
+                repo,
+                session::committed(repo, blobs, id, rev, &plan)?,
+                rev,
+                "plan.toml",
+            ));
+        }
+        (None, Some(plan)) => match crate::workflow::committed(repo, blobs, id, rev)? {
+            Some(state) => Ok(View::native(repo, state, rev, "plan.md")),
+            None => View::imported(id, rev, &plan),
+        },
+        (None, None) => Ok(View::new(Summary::new(id, rev, "git", "no_plan"))),
+    }?;
+    let mut get = |file: &str| blobs.read(rev, &format!("{dir}/{file}"), PLAN_LIMIT);
+    let phase = if get("aborted.md")?.is_some() {
+        "aborted"
+    } else if let Some(status) = get("status.md")? {
+        if view.events > 0 && view.summary.source == "plan.md" {
+            match view.summary.phase.as_str() {
+                "archived" => "archived",
+                "complete" => "complete",
+                "paused" => "paused",
+                _ => "executing",
+            }
+        } else if status
+            .lines()
+            .any(|l| matches!(l.trim(), "## Completion" | "## Complete" | "## Merged"))
+        {
+            "merged"
+        } else {
+            "executing"
+        }
+    } else if let Some(report) = get("validation.md")? {
+        crate::workflow::committed_phase(repo, id, rev, &report)?
+    } else if view.summary.source == "plan.md" {
+        "planned"
+    } else if get("research.md")?.is_some() {
+        "researching"
+    } else if get("brainstorm.md")?.is_some() {
+        "brainstorming"
+    } else {
+        "empty"
+    };
+    view.summary.workflow_phase = Some(phase.into());
+    Ok(view)
+}
+
+pub fn status(dir: &Path, json: bool) -> Result<()> {
+    let Inventory {
+        repo,
+        refs,
+        mut blobs,
+    } = Inventory::open(dir)?;
+    let mut sessions = vec![];
+    let mut tasks = 0;
+    let mut counts = BTreeMap::new();
+    let dates = repo.run(&[
+        "for-each-ref",
+        "--format=%(objectname) %(committerdate:iso-strict)",
+        "refs/heads/forge/*/session",
+    ])?;
+    let updated: BTreeMap<_, _> = dates
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .collect();
+    for (id, rev) in &refs {
+        let mut summary = match snapshot(&repo, &mut blobs, id, rev) {
+            Ok(view) => view.summary,
+            Err(error) => {
+                let mut summary = Summary::new(id, rev, "git", "incompatible");
+                summary.notes.push(error);
+                summary
+            }
+        };
+        summary.updated = updated.get(rev.as_str()).map(|s| (*s).into());
+        *counts.entry(summary.phase.clone()).or_insert(0usize) += 1;
+        tasks += summary.total;
+        sessions.push(summary);
+    }
+    if json {
+        println!(
+            "{}",
+            json!({"scope":"local_committed_refs","total":sessions.len(),"phases":counts,"tasks":tasks,"sessions":sessions})
+        );
+    } else {
+        println!(
+            "{} committed local session refs · {tasks} tasks · {counts:?}",
+            sessions.len()
+        );
+        for s in sessions {
+            s.print();
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default, Serialize)]
+struct Totals {
+    sessions: usize,
+    tasks: usize,
+    statuses: BTreeMap<String, usize>,
+    longest_chain: usize,
+}
+
+pub fn analytics(dir: &Path, filter: Option<String>, json: bool) -> Result<()> {
+    let Inventory {
+        repo,
+        mut refs,
+        mut blobs,
+    } = Inventory::open(dir)?;
+    if let Some(name) = &filter {
+        model::id(name)?;
+        refs.retain(|id, _| id == name);
+        if refs.is_empty() {
+            return Err(format!("unknown session {name}"));
+        }
+    }
+    let (mut native, mut legacy) = (Totals::default(), Totals::default());
+    let mut errors = BTreeMap::new();
+    let mut no_plan = 0;
+    let mut held = 0;
+    let mut total_events = 0;
+    let mut events = crate::events::Metrics::default();
+    for (id, rev) in &refs {
+        let view = match snapshot(&repo, &mut blobs, id, rev) {
+            Ok(view) => view,
+            Err(e) => {
+                errors.insert(id, e);
+                continue;
+            }
+        };
+        let group = match view.summary.phase.as_str() {
+            "no_plan" => {
+                no_plan += 1;
+                continue;
+            }
+            "legacy" => &mut legacy,
+            _ => {
+                held += usize::from(view.summary.hold.is_some());
+                total_events += view.events;
+                let m = view.metrics;
+                events.claims += m.claims;
+                events.releases += m.releases;
+                events.submissions += m.submissions;
+                events.reviews += m.reviews;
+                events.change_requests += m.change_requests;
+                events.checks += m.checks;
+                events.failed_checks += m.failed_checks;
+                events.completions += m.completions;
+                events.delegations += m.delegations;
+                events.accepted += m.accepted;
+                events.peak_claims = events.peak_claims.max(m.peak_claims);
+                &mut native
+            }
+        };
+        group.sessions += 1;
+        group.tasks += view.summary.total;
+        for (status, n) in view.summary.counts {
+            *group.statuses.entry(status).or_default() += n;
+        }
+        let tasks: Vec<_> = view.tasks.into_iter().map(|row| row.task).collect();
+        group.longest_chain = group.longest_chain.max(model::validate_graph(&tasks)?);
+    }
+    let text = format!(
+        "{} committed refs · {no_plan} without plan · {} incompatible\nNative: {} sessions · {held} held · {} tasks {:?} · longest chain {}\nLegacy: {} sessions · {} tasks {:?} · longest chain {}\n{total_events} events · peak claims/session {} · {} change requests / {} reviews · {} failures / {} checks",
+        refs.len(),
+        errors.len(),
+        native.sessions,
+        native.tasks,
+        native.statuses,
+        native.longest_chain,
+        legacy.sessions,
+        legacy.tasks,
+        legacy.statuses,
+        legacy.longest_chain,
+        events.peak_claims,
+        events.change_requests,
+        events.reviews,
+        events.failed_checks,
+        events.checks
+    );
+    session::emit(
+        json,
+        json!({"scope":"local_committed_refs","session":filter,"total":refs.len(),"native":native,"legacy":legacy,
+        "held":held,"event_count":total_events,"events":events,"no_plan":no_plan,"incompatible":errors}),
+        text,
+    );
+    Ok(())
+}
+
+pub fn worktrees(repo: &Repo, json: bool) -> Result<()> {
+    let rows = repo.worktrees(&Repo::refs(&repo.root)?)?;
+    let mut counts = BTreeMap::new();
+    for row in &rows {
+        *counts.entry(row.role).or_insert(0usize) += 1;
+    }
+    let archived = rows.iter().filter(|row| row.archived_path).count();
+    if json {
+        println!(
+            "{}",
+            json!({"total":rows.len(),"roles":counts,"archived_paths":archived,"worktrees":rows})
+        );
+    } else {
+        println!(
+            "{} registered · {archived} under archived/ · {counts:?}",
+            rows.len()
+        );
+        for row in rows {
+            println!(
+                "{}\t{}\t{}",
+                row.role,
+                row.branch.as_deref().unwrap_or("-"),
+                row.path
+            );
+        }
+    }
+    Ok(())
+}
+
+/// References are leads, not proof of replacement or permission to resume.
+fn references(blobs: &mut Blobs, refs: &BTreeMap<String, String>, view: &mut View) -> Result<()> {
+    let id = &view.summary.session;
+    let mut requests = Vec::new();
+    for (other, rev) in refs {
+        if other == id || model::id(other).is_err() {
+            continue;
+        }
+        let dir = session::prefix(other);
+        for file in ["plan.toml", "plan.md"] {
+            requests.push((other.as_str(), rev.as_str(), format!("{dir}/{file}")));
+        }
+    }
+    let needles = [format!("`{id}`"), format!("/{id}/"), format!("\"{id}\"")];
+    let mut found = BTreeSet::new();
+    let mut failures = 0;
+    blobs.scan(&requests, |other, result| match result {
+        Ok(Some(plan)) if needles.iter().any(|needle| plan.contains(needle)) => {
+            found.insert(other.to_owned());
+        }
+        Err(_) => failures += 1,
+        _ => {}
+    })?;
+    if failures > 0 {
+        view.cursor = None;
+        view.summary.notes.insert(
+            0,
+            format!("reference scan incomplete: {failures} unreadable plans"),
+        );
+    }
+    view.references = found.into_iter().collect();
+    Ok(())
+}
+
+pub fn show(dir: &Path, session: Option<String>, query: Query, json: bool) -> Result<()> {
+    let Inventory {
+        repo,
+        refs,
+        mut blobs,
+    } = Inventory::open(dir)?;
+    let branch = git::branch_session(&repo.branch);
+    let infer_task = session.is_none();
+    let id = session
+        .or_else(|| branch.map(|(id, _)| id.to_owned()))
+        .ok_or("specify a session outside a FORGE branch")?;
+    model::id(&id)?;
+    let rev = refs
+        .get(&id)
+        .ok_or_else(|| format!("unknown session {id}"))?;
+    let dispatcher = repo.branch == format!("forge/{id}/session");
+    let local = if dispatcher
+        && repo
+            .root
+            .join(session::prefix(&id))
+            .join("plan.toml")
+            .symlink_metadata()
+            .is_ok()
+    {
+        Some(session::local(&repo, &id)?)
+    } else {
+        None
+    };
+    let mut view = if let Some(state) = &local {
+        View::native(&repo, state.clone(), rev, "working_tree")
+    } else {
+        let view = snapshot(&repo, &mut blobs, &id, rev)?;
+        if dispatcher && view.summary.source == "plan.toml" {
+            return Err("missing native plan.toml in dispatcher working tree".into());
+        }
+        view
+    };
+    if matches!(view.summary.source, "working_tree" | "plan.toml") || view.events > 0 {
+        let graph = crate::graph::Graph::load(&repo, &refs, &repo.worktrees(&refs)?)?;
+        let state = match &local {
+            Some(s) => s,
+            None => &graph.node(&id)?.state,
+        };
+        graph.lineage(state)?;
+        let parent = graph.check_parents(&repo, state, rev);
+        view.summary.notes.extend(parent.clone().err());
+        let heads = repo.task_refs(&id)?;
+        for row in &mut view.tasks {
+            if row.ready != Some(true) {
+                continue;
+            }
+            let check = parent
+                .clone()
+                .and_then(|_| session::claim_base(&repo, state, &row.task.id, rev))
+                .and_then(|_| graph.check_scope(state, &row.task))
+                .and_then(|_| {
+                    if heads.contains_key(&row.task.id) {
+                        Err("existing task branch; reconcile before claiming".into())
+                    } else {
+                        Ok(())
+                    }
+                });
+            if let Err(reason) = check {
+                row.ready = Some(false);
+                row.reason = Some(reason);
+            }
+        }
+    }
+    let mut focused = false;
+    if let Query::Validate = query {
+        return view.validate(json);
+    }
+    if let Query::Context { task, limit, since } = query {
+        let inferred = branch.filter(|_| infer_task).and_then(|(_, task)| task);
+        let selected = task.as_deref().or(inferred);
+        focused = selected.is_some();
+        // Live reservations and ancestor stops can change readiness without
+        // moving a dispatcher ref. Include their observed effects.
+        let inputs = (
+            "context-v3",
+            &refs,
+            &id,
+            view.summary.source,
+            &view.digest,
+            &view.last_event,
+            &view.summary.notes,
+            view.tasks
+                .iter()
+                .map(|r| (&r.ready, &r.reason))
+                .collect::<Vec<_>>(),
+            selected,
+            limit,
+        );
+        let bytes = serde_json::to_vec(&inputs).map_err(|e| e.to_string())?;
+        let cursor = blake3::hash(&bytes).to_hex().to_string();
+        if let Some(previous) = since {
+            blake3::Hash::from_hex(&previous).map_err(|_| "invalid context cursor")?;
+            if cursor == previous {
+                if json {
+                    println!("{}", json!({"session":id,"unchanged":true}));
+                } else {
+                    println!("unchanged");
+                }
+                return Ok(());
+            }
+        }
+        view.cursor = Some(cursor);
+        if view.summary.phase == "legacy" {
+            let path = format!("{}/status.md", session::prefix(&id));
+            match blobs.read(rev, &path, PLAN_LIMIT) {
+                Ok(Some(status)) => view.status_heading = legacy::last_heading(&status),
+                Ok(None) => {}
+                Err(e) => {
+                    view.cursor = None;
+                    view.summary.notes.push(e);
+                }
+            }
+        }
+        references(&mut blobs, &refs, &mut view)?;
+        view.compact(selected, limit)?;
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&view).map_err(|e| e.to_string())?
+        );
+    } else {
+        view.summary.print();
+        println!("{} · {}", view.summary.source, view.summary.title);
+        if let Some(link) = &view.parent {
+            println!("Parent: {}/{} @ {}", link.session, link.task, link.base);
+        }
+        if let Some(hash) = view.digest
+            && view.summary.phase != "legacy"
+        {
+            println!("plan {hash}");
+        }
+        if view.summary.phase == "legacy" {
+            println!(
+                "Read-only projection · inspect plan.md and status.md for gates and approvals"
+            );
+        }
+        if let Some(heading) = view.status_heading {
+            println!("Last section: {heading}");
+        }
+        if !view.supersedes.is_empty() {
+            println!("Supersedes: {}", view.supersedes.join(", "));
+        }
+        if !view.references.is_empty() {
+            println!("Referenced by: {}", view.references.join(", "));
+        }
+        for row in view.tasks {
+            let state = match row.ready {
+                Some(true) => "ready",
+                Some(false) if row.status == "pending" => {
+                    row.reason.as_deref().unwrap_or("pending")
+                }
+                _ => &row.status,
+            };
+            println!(
+                "{} {} · {state} · {}",
+                row.batch.as_deref().unwrap_or(""),
+                row.task.id,
+                row.task.title
+            );
+            if focused {
+                for (field, values) in [
+                    ("depends", row.task.depends),
+                    ("files", row.task.owns),
+                    ("checks", row.task.verify),
+                ] {
+                    if !values.is_empty() {
+                        println!("  {field}: {}", values.join(", "));
+                    }
+                }
+            }
+            if let Some(p) = row.progress {
+                if let Some(owner) = p.owner {
+                    println!(
+                        "  {owner} · {}",
+                        p.revision.as_deref().unwrap_or("not submitted")
+                    );
+                }
+                if let Some(note) = p.changes {
+                    println!("  changes: {note}");
+                }
+                if focused {
+                    for (check, evidence) in p.checks {
+                        let outcome = if evidence.outcome == crate::events::Outcome::Pass {
+                            "pass"
+                        } else {
+                            "fail"
+                        };
+                        println!("  {check} {outcome}: {}", evidence.receipt);
+                    }
+                }
+            }
+        }
+        if view.omitted != 0 {
+            println!("{} more · forge status {id}", view.omitted);
+        }
+    }
+    Ok(())
+}

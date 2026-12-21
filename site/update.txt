@@ -1,0 +1,93 @@
+FORGE {{VERSION}} — update instructions for a coding agent
+Source revision: {{REVISION}}
+Release directory: https://forge.ekelhaft.tools/releases/{{REVISION}}/
+Changes: https://forge.ekelhaft.tools/changes.txt
+First install: https://forge.ekelhaft.tools/ai-install.txt
+
+Use only for a requested update. Answer in the user's language. Do not edit
+plans, events, Git history, existing worktrees or ticket connections.
+
+1. Locate the active executable: inspect FORGE_BIN, the harness configuration
+   and PATH (type -a forge or Get-Command forge -All). Distinguish aliases,
+   symlinks, legacy Node wrappers and unrelated tools. Never run or replace
+   an unidentified command. For a known FORGE binary record its absolute
+   path, --version, SHA-256, adapter scope and current FORGE_BIN (or unset).
+   No installation? Use ai-install.txt. Keep package-managed installs under
+   their manager. For wrappers, prefer an explicit side-by-side binary.
+
+2. Read changes.txt and confirm the same version and source revision. Compare
+   numeric version components. Never silently downgrade or replace a custom
+   build. If already current and the binary hash matches, go to step 5. Clarify a
+   same-version mismatch. Coordinate all writers before using new records.
+
+3. With a trusted FORGE 0.2+ installation, save this guide as update.txt.
+   Use the installed executable by absolute path, outside any wrapper:
+
+     forge update check --guide update.txt --json
+     forge update check --guide update.txt --candidate FILE --json
+
+   The first call compares the running version and SHA-256. For status
+   update_available, download the reported URL with its original filename.
+   Run the second call on that file. Require candidate_verified=true, then
+   compare the file's SHA-256 with the signed tag v{{VERSION}} on GitHub as
+   ai-install.txt step 2 describes, before executing it. Stop on errors or same_version_mismatch for manual review.
+   Target detection follows the running executable; check for emulation.
+
+   For bootstrap from 0.1, or a switch to native CPU architecture, identify
+   the native OS and CPU as in ai-install.txt step 2. Use Linux
+   (glibc 2.28+), macOS or Windows; x86_64/AMD64 = x64, aarch64/ARM64 = arm64.
+   Download exactly forge-<os>-<cpu> (.exe on Windows) over HTTPS from the
+   release directory above into a new private versioned directory. Stop on
+   unexpected redirects, unsupported targets or OS trust restrictions.
+   Before executing, compare SHA-256 with the exact filename below using
+   sha256sum, shasum -a 256 or Get-FileHash -Algorithm SHA256. Stop on any
+   mismatch. Then compare with the signed tag v{{VERSION}} on GitHub as
+   ai-install.txt step 2 describes; this web server does not control it.
+
+BEGIN SHA256SUMS
+{{CHECKSUMS}}
+END SHA256SUMS
+
+4. Keep the old binary and adapters intact. On Unix chmod 0755 only the
+   verified candidate. The binaries carry no publisher signature. If macOS
+   Gatekeeper or Windows SmartScreen blocks a browser download, follow
+   ai-install.txt step 3; never disable an OS or organization protection. Invoke it by absolute path (PowerShell: & $candidate).
+   Expect --version to print "forge {{VERSION}}" and --help to show the
+   source revision above. Check execute --help, then doctor --json and next
+   --json in the intended repository. Separate project blockers from CLI
+   failures. Stop on failed checks or incompatible session records.
+
+5. Preview install --dry-run --json to discover existing FORGE adapters, or
+   install HARNESS --dry-run --json for a named harness. Keep the requested
+   scope (add --global or --tickets only if previously enabled). Inspect
+   paths and conflicts, especially global adapters embedding old paths.
+   For Copilot, read legacy_prompt.path and any existing destination skill.
+   Merge both sets of local rules into .github/skills/forge-<phase>/SKILL.md.
+   Reply for the skill path. Use the new skill header, not the old prompt's
+   agent field. Check changes[].retire_prompt: FORGE removes that exact prompt
+   only after writing and verifying its replacement.
+   For other duplicate native definitions, show the user both paths and resolve
+   which one to keep before retrying. Do not remove a local override.
+   If status is waiting, perform migration.request in this harness. Read
+   migration.instructions and compare each conflict with its template.
+   Return one resolution per conflict using the exact migration.request_id:
+   template for an obsolete stock file, merge for local instructions and
+   additional Markdown frontmatter. Use preserve_metadata: true to keep a
+   compatible native header or TOML settings. Preserve permissions, roles and project
+   decisions. Preview with install HARNESS --reply - --dry-run --json and
+   repeat with the same reply without --dry-run to apply. On drift refresh
+   the preview. Never delete adapters to force an upgrade or migrate sessions.
+   Otherwise install missing adapters normally. Verify --check --json with
+   the same scope; both current and adapted are valid.
+   All harnesses should expose the eleven entries in ai-install.txt, including
+   forge-context, forge-artifact, forge-checks and forge-execute.
+
+6. Point FORGE_BIN at the verified absolute path for this session, reload
+   the harness and recheck the resolved path and version. Persist only in
+   the requested scope. Report old/new paths and versions, hash, adapter
+   status, outstanding blockers and rollback instructions.
+
+Rollback: restore the recorded FORGE_BIN (unset if originally absent) and
+prior harness settings, then verify the previous executable. If new-format
+plans or events exist, stop writers and keep a compatible reader; never
+rewrite history or use a 0.1 writer to work around an incompatibility.

@@ -1,0 +1,109 @@
+FORGE {{VERSION}} — installation instructions for a coding agent
+Source revision: {{REVISION}}
+Release directory: https://forge.ekelhaft.tools/releases/{{REVISION}}/
+Changes: https://forge.ekelhaft.tools/changes.txt
+Existing installation? For an upgrade use https://forge.ekelhaft.tools/update.txt
+
+This is a guide, not a script. Only install at the user's request. Use the
+user's language. Do not initialize a session, modify Git history, configure
+credentials or dispatch tasks as part of installation.
+
+1. Inspect first. Check Git (2.38+ recommended), the current project, OS,
+   native CPU architecture and active agent. Inspect FORGE_BIN and all forge
+   commands on PATH for existing installs, name collisions or old wrappers.
+   Never replace them. Use a matching trusted standalone binary if present.
+   Ask only for missing choices: harness, project or user scope (default:
+   current Git project), and whether to include ticket setup (default: no).
+   Outside a Git repository, ask for a project or explicit user scope.
+
+2. Resolve a download. Normalize x86_64/AMD64 to x64 and aarch64/ARM64 to
+   arm64. On Windows check OSArchitecture in RuntimeInformation, on macOS
+   check sysctl hw.optional.arm64 even under Rosetta, on Linux check uname
+   -m and glibc (2.28+). WSL uses Linux. Do not guess for other platforms.
+   Pick exactly forge-<linux|macos|windows>-<x64|arm64> below (.exe on Windows).
+   Download that file from the release directory over HTTPS into a new
+   private directory. Compare SHA-256 with this table BEFORE executing.
+   Use sha256sum, shasum -a 256 or Get-FileHash -Algorithm SHA256. Stop on
+   failure, unexpected redirects or mismatches.
+
+{{CHECKSUMS}}
+
+   Then compare with a second source that this web server does not control:
+   the signed annotated tag v{{VERSION}} of github.com/ekelhaft-tools/forge.
+   Fetch https://api.github.com/repos/ekelhaft-tools/forge/git/ref/tags/v{{VERSION}}
+   and then the object.url it returns. That tag must point to object.sha
+   {{REVISION}}, report verification.verified true and list
+   the same SHA-256 for your file in the checksum block of its message.
+   Without the API: git init a new empty directory, git fetch --depth=1
+   https://github.com/ekelhaft-tools/forge.git tag v{{VERSION}}, then
+   git cat-file -p v{{VERSION}}. Stop and tell the user if the tag is
+   missing, unsigned or different. If GitHub is unreachable, say that only
+   this site's table was checked and ask before continuing.
+
+   Source alternative, if requested or no compatible binary exists: verify
+   forge-source.tar.gz in the same way, unpack in an empty directory and
+   run cargo build --locked --release there with Rust 1.95+. This may fetch
+   dependencies. Use target/release/forge (forge.exe on Windows).
+
+3. Use a new user-owned location such as ~/.local/bin/forge or
+   %LOCALAPPDATA%\FORGE\bin\forge.exe. If occupied, choose a separate
+   versioned directory. Do not overwrite any file or symlink. On Unix
+   give the verified file mode 0755. Set FORGE_BIN to the final absolute
+   path in the current environment; use that path for every command below.
+   The binaries carry no publisher signature (no Apple notarization, no
+   Windows Authenticode). Command-line downloads (curl, Invoke-WebRequest)
+   usually carry no download mark and start normally. Browser downloads
+   are marked: macOS Gatekeeper then refuses to run the file and Windows
+   SmartScreen may warn. Only after both checksum checks passed and with
+   the user's consent, clear the mark on that one file: on macOS
+   xattr -d com.apple.quarantine FILE, in PowerShell Unblock-File FILE.
+   Never disable Gatekeeper, SmartScreen, Smart App Control, antivirus or
+   an organization policy. If one of them still blocks the file, stop,
+   report the exact message and offer the source build from step 2.
+   In PowerShell invoke with & $env:FORGE_BIN. Check --version (expect
+   forge {{VERSION}}) and run --help. Do not edit startup files or PATH
+   by default. Explain how the harness can inherit FORGE_BIN if needed.
+
+4. For an existing installation use forge install --dry-run --json to
+   discover harnesses with FORGE adapters in the requested scope. Use the
+   selected harness names below. No special project layout is required.
+   For a new install choose the active harness: opencode, claude, codex, cursor, gemini,
+   antigravity (Antigravity CLI, agy), copilot or kiro. Gemini CLI stays
+   gemini. In the chosen project, substitute the name for HARNESS and
+   use the resolved binary for forge. Add --global only for user scope;
+   add --tickets only when requested. Use identical options for each step.
+
+     forge install HARNESS --dry-run --json
+     forge install HARNESS --json
+     forge install HARNESS --check --json
+
+   Inspect the preview. Stop on unexpected paths. Skip writes if all entries
+   are current or adapted. On status waiting, you are the migration agent:
+   follow migration.instructions. Compare each conflict with its template
+   and preserve local rules, permissions and native roles. Return one reply
+   using migration.request_id and files as in migration.reply_example.
+   Preview with install HARNESS --reply - --dry-run --json, then replay
+   the same input without --dry-run and verify with --check --json. Keep
+   the same scope. For Copilot, inspect legacy_prompt.path and any existing
+   skill, merge into the skill path and review retire_prompt before applying.
+   Do not manually delete files, launch a harness or migrate sessions.
+   Project installs use FORGE_BIN or forge on PATH; global installs also
+   remember the executable path.
+
+5. To verify in an existing committed repository, run forge doctor --json
+   and forge next --json. Report issues separately from install results.
+   No session or no plan is normal on first use. Reload harness skills if
+   needed. Check for forge-workflow and the forge-brainstorm, forge-research,
+   forge-plan, forge-validate, forge-execute, forge-context, forge-artifact, forge-checks,
+   forge-status, forge-diff and forge-abort entries
+   without starting a session: command for OpenCode, Claude Code and
+   Gemini CLI, skill for the other harnesses. In a Copilot project check
+   .github/skills/forge-<phase>/SKILL.md for each of the eleven entries.
+   Antigravity reads .agents/skills/ in a project (shared with Codex) and
+   ~/.gemini/config/skills/ for the user; each skill is a /forge-<phase> command.
+   All eight support forge-context SESSION [TASK] and forge-checks SESSION.
+   The current harness calls FORGE. Do not execute project checks at install time.
+   With tickets enabled, use forge-tickets to help the user choose
+   their existing MCP/CLI and read one example ticket. Never request tokens
+   in chat or write to the tracker during setup. Report the binary, version,
+   installed paths, check results, and remaining setup in a few lines.

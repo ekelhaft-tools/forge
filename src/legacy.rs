@@ -1,0 +1,370 @@
+//! Tolerant Markdown reader. Execution requires the stricter workflow validator.
+use crate::{
+    Result,
+    model::{self, Batch, Strategy, Task},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub struct Legacy {
+    pub title: String,
+    pub tasks: Vec<Task>,
+    pub statuses: BTreeMap<String, String>,
+    pub batches: BTreeMap<String, String>,
+    pub order: Vec<Batch>,
+    pub descriptions: BTreeMap<String, String>,
+    pub creates_directory: BTreeSet<String>,
+    pub annotated: BTreeSet<String>,
+    pub notes: Vec<String>,
+}
+
+// Keep source line numbers for a targeted `git show` follow-up. Headings
+// in example code or transcripts must not become handoff pointers.
+pub fn last_heading(source: &str) -> Option<String> {
+    let mut fence = None;
+    let mut last = None;
+    for (index, line) in source.lines().enumerate() {
+        if fenced(line, &mut fence) {
+            continue;
+        }
+        if let Some((hashes, heading)) = line.split_once(' ')
+            && matches!(hashes, "##" | "###" | "####")
+            && model::text(heading).is_ok()
+        {
+            last = Some((index + 1, heading));
+        }
+    }
+    last.map(|(line, heading)| format!("status.md:{line} · {heading}"))
+}
+
+pub fn fenced(line: &str, fence: &mut Option<&'static str>) -> bool {
+    if let Some(marker) = *fence {
+        if line.trim() == marker {
+            *fence = None;
+        }
+        return true;
+    }
+    *fence = ["```", "~~~"]
+        .into_iter()
+        .find(|s| line.trim_start().starts_with(s));
+    fence.is_some()
+}
+
+fn field(lines: &[&str], label: &str) -> Result<String> {
+    let mut found = None;
+    for (index, line) in lines.iter().enumerate() {
+        let line = line.strip_prefix("- ").unwrap_or(line);
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = if key == label
+            || key.strip_prefix("**").and_then(|k| k.strip_suffix("**")) == Some(label)
+        {
+            value
+        } else if key.strip_prefix("**") == Some(label) && value.starts_with("**") {
+            &value[2..]
+        } else {
+            continue;
+        };
+        let mut value = value.trim().to_owned();
+        if label == "Files" && value.is_empty() {
+            // Only a contiguous list of paths belongs to the field. Never
+            // collect arbitrary inline code from descriptions or examples.
+            for entry in &lines[index + 1..] {
+                let Some(item) = entry.trim_start().strip_prefix("- ") else {
+                    break;
+                };
+                if item.starts_with("**") || item.contains(": ") {
+                    break;
+                }
+                if !value.is_empty() {
+                    value.push_str(", ");
+                }
+                value.push_str(item);
+            }
+        }
+        if value.is_empty() || found.as_ref().is_some_and(|v| v != &value) {
+            return Err(format!("missing or ambiguous {label}"));
+        }
+        found = Some(value);
+    }
+    found.ok_or_else(|| format!("missing or ambiguous {label}"))
+}
+
+fn list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(|s| s.trim().trim_matches('`').into())
+        .collect()
+}
+
+fn inline_tests(description: &str) -> Option<String> {
+    let mut lines = description.lines();
+    while let Some(line) = lines.next() {
+        let line = line.trim().trim_start_matches("- ").trim_start_matches('*');
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !key
+            .trim_end_matches('*')
+            .eq_ignore_ascii_case("tests included")
+        {
+            continue;
+        }
+        let note = std::iter::once(value.trim_start_matches('*').trim())
+            .chain(lines.by_ref().map(str::trim).take_while(|line| {
+                !line.is_empty() && !line.starts_with(['#', '>']) && !line.starts_with("- **")
+            }))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if model::test_note(&note).is_ok() {
+            return Some(note);
+        }
+    }
+    None
+}
+
+fn task(header: &str, body: &[&str], result: &mut Legacy) -> Result<()> {
+    let (name, title) = [":", " — ", " - "]
+        .into_iter()
+        .filter_map(|sep| header.split_once(sep))
+        .min_by_key(|(name, _)| name.len())
+        .ok_or("missing task title")?;
+    let name = name.trim();
+    model::id(name)?;
+    model::text(title)?;
+    let status = field(body, "Status")?;
+    let kind = field(body, "Category")?;
+    let deps = field(body, "Depends on")?;
+    let files = field(body, "Files")?;
+    if field(body, "creates_directory").as_deref() == Ok("true") {
+        result.creates_directory.insert(name.into());
+    }
+    let description = body
+        .iter()
+        .skip_while(|line| line.trim().is_empty())
+        .skip_while(|line| !line.trim().is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tests_included = inline_tests(&description);
+    result
+        .descriptions
+        .insert(name.into(), description.trim().into());
+    let status = match status.as_str() {
+        "complete" | "completed" => "done",
+        "cancelled" => "aborted",
+        "planned" => "pending",
+        "in-progress" => "in_progress",
+        s if s.starts_with("dropped (") => {
+            result.notes.push(format!("{name}: {s}"));
+            "dropped"
+        }
+        s => s,
+    };
+    if !matches!(
+        status,
+        "pending"
+            | "in_progress"
+            | "done"
+            | "failed"
+            | "blocked"
+            | "deferred"
+            | "aborted"
+            | "skipped"
+            | "dropped"
+    ) {
+        return Err(format!("{name}: unsupported status {status:?}"));
+    }
+    let owns = if files == "none" {
+        vec![]
+    } else if files.contains('`') {
+        let pieces: Vec<_> = files.split('`').collect();
+        if pieces.len() % 2 == 0 {
+            return Err(format!("{name}: unclosed file quote"));
+        }
+        if pieces
+            .iter()
+            .step_by(2)
+            .any(|chunk| !chunk.trim_matches([' ', ',']).is_empty())
+        {
+            result.annotated.insert(name.into());
+            result.notes.push(format!(
+                "{name}: annotated Files field; consult plan.md for exact scope"
+            ));
+        }
+        pieces
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|p| (*p).to_owned())
+            .collect()
+    } else {
+        if files
+            .split(',')
+            .any(|p| p.trim().contains(char::is_whitespace))
+        {
+            result.annotated.insert(name.into());
+            result
+                .notes
+                .push(format!("{name}: ambiguous unquoted file list"));
+        }
+        list(&files)
+    };
+    for path in &owns {
+        model::safe_file(path)?;
+    }
+    result.tasks.push(Task {
+        id: name.into(),
+        title: title.trim().into(),
+        kind,
+        depends: if deps == "none" { vec![] } else { list(&deps) },
+        owns,
+        verify: vec![],
+        tests: vec![],
+        tests_included,
+        issues: vec![],
+        criteria: vec![],
+        brief: None,
+        gates: vec![],
+    });
+    result.statuses.insert(name.into(), status.into());
+    Ok(())
+}
+
+pub fn parse(source: &str) -> Result<Legacy> {
+    let mut result = Legacy {
+        title: String::new(),
+        tasks: vec![],
+        statuses: BTreeMap::new(),
+        batches: BTreeMap::new(),
+        order: vec![],
+        descriptions: BTreeMap::new(),
+        creates_directory: BTreeSet::new(),
+        annotated: BTreeSet::new(),
+        notes: vec![],
+    };
+    let mut section = "";
+    let mut header = None;
+    let mut body = Vec::new();
+    let mut fence = None;
+    let mut batch_ids = BTreeSet::new();
+    let mut batch_table = false;
+    let mut issues = BTreeMap::new();
+    let has_tasks_section = source
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case("## tasks"));
+    for line in source.lines().chain(["## End"]) {
+        let line = line.trim_end();
+        if !line.starts_with('|') {
+            batch_table = false;
+        }
+        if fenced(line, &mut fence) {
+            continue;
+        }
+        if let Some(title) = line.strip_prefix("# ")
+            && result.title.is_empty()
+        {
+            result.title = title.into();
+        }
+        let subtask = line
+            .strip_prefix("#### ")
+            .filter(|h| h.starts_with('T') && h.contains(':'));
+        if line.starts_with("## ") || line.starts_with("### ") || subtask.is_some() {
+            if let Some(h) = header.take() {
+                task(h, &body, &mut result).map_err(|e| format!("{h}: {e}"))?;
+                body.clear();
+            }
+            if let Some(label) = line.strip_prefix("## ") {
+                section = label;
+            } else if let Some(h) = line.strip_prefix("### ").or(subtask)
+                && (section.eq_ignore_ascii_case("tasks") || !has_tasks_section)
+                && (h
+                    .split_once(':')
+                    .is_some_and(|(key, _)| model::id(key).is_ok())
+                    || h.strip_prefix('T')
+                        .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit())))
+            {
+                header = Some(h);
+            }
+        } else if section
+            .split_whitespace()
+            .next_back()
+            .is_some_and(|s| s.eq_ignore_ascii_case("traceability"))
+            && line.starts_with('|')
+        {
+            let mut cells = line.trim_matches('|').split('|').map(str::trim);
+            if let (Some(task), Some(keys)) = (cells.next(), cells.next()) {
+                let keys = list(keys);
+                if keys.iter().all(|k| model::issue(k)) {
+                    issues
+                        .entry(task.trim_matches('`'))
+                        .or_insert_with(BTreeSet::new)
+                        .extend(keys);
+                }
+            }
+        } else if (section.eq_ignore_ascii_case("execution batches") || !has_tasks_section)
+            && line.starts_with('|')
+        {
+            let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
+            if let [batch, tasks, strategy, ..] = cells.as_slice() {
+                if batch.eq_ignore_ascii_case("batch") {
+                    batch_table = tasks.eq_ignore_ascii_case("tasks")
+                        && strategy.eq_ignore_ascii_case("strategy");
+                    continue;
+                }
+                if !batch_table || batch.starts_with('-') || *tasks == "—" {
+                    continue;
+                }
+                let mode = strategy.split_whitespace().next();
+                if !matches!(mode, Some("parallel" | "sequential")) || !batch_ids.insert(*batch) {
+                    return Err(format!("invalid batch row: {batch}"));
+                }
+                if mode != Some(*strategy) {
+                    result.notes.push(format!("{batch}: {strategy}"));
+                }
+                result.order.push(Batch {
+                    id: (*batch).into(),
+                    tasks: list(tasks),
+                    strategy: if mode == Some("parallel") {
+                        Strategy::Parallel
+                    } else {
+                        Strategy::Sequential
+                    },
+                });
+                for id in list(tasks) {
+                    if result.batches.insert(id.clone(), (*batch).into()).is_some() {
+                        return Err(format!("multiple batches for {id}"));
+                    }
+                }
+            } else if batch_table {
+                return Err("malformed batch row".into());
+            }
+        } else if header.is_some() {
+            body.push(line);
+        }
+    }
+    if fence.is_some() {
+        return Err("unclosed code block".into());
+    }
+    if result.tasks.is_empty() {
+        return Err("no structured task records; expected ### T1: Title with Status, Category, Depends on and Files".into());
+    }
+    model::validate_graph(&result.tasks)?;
+    for task in &mut result.tasks {
+        if let Some(keys) = issues.remove(task.id.as_str()) {
+            task.issues = keys.into_iter().collect();
+        }
+    }
+    for key in result.batches.keys() {
+        if !result.statuses.contains_key(key) {
+            return Err(format!("batch references unknown task {key}"));
+        }
+    }
+    for (key, status) in &result.statuses {
+        if !result.batches.contains_key(key) && status != "dropped" {
+            result.notes.push(format!("{key}: no recorded batch"));
+        }
+    }
+    Ok(result)
+}

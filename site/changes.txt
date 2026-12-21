@@ -1,0 +1,109 @@
+FORGE 0.3.4 — Antigravity CLI, signed release tags and a licence
+Source revision: {{REVISION}}
+Update: https://forge.ekelhaft.tools/update.txt
+Install: https://forge.ekelhaft.tools/ai-install.txt
+
+forge install antigravity (alias agy) installs the FORGE skills for
+Google's Antigravity CLI: .agents/skills/ in a project, shared with Codex,
+and ~/.gemini/config/skills/ for the user. Keep gemini for Gemini CLI on an
+enterprise licence or a paid API key.
+
+forge-execute and forge-abort now start only when the user asks: the skills
+for Cursor, Copilot and Antigravity set disable-model-invocation, and Codex
+gets an agents/openai.yaml policy beside each one. Kiro has no such switch,
+so the two descriptions say so instead. Existing installs see a conflict for
+these files; reply template unless you customized them.
+
+Each release now carries its SHA-256 sums in the signed Git tag vVERSION
+on GitHub. The install and update guides compare the site with the tag
+before running a binary and explain the macOS and Windows warnings for
+unsigned binaries. FORGE is free software under MIT OR Apache-2.0.
+
+0.3.3 — Copilot project skills and directory-only session inventory
+Source revision: 4f6e79f1d9303f512e003da8e9fad4a78e089f06
+
+Copilot projects now get eleven phase skills under .github/skills/ alongside
+forge-workflow. Run install copilot --dry-run --json to migrate old prompt
+files. Review the old prompt and any existing skill before replying for the
+skill path. The installer retires the old prompt after verifying the skill.
+The migrate --all --from REF inventory now counts only session directories.
+Files such as .gitkeep no longer appear as incompatible sessions.
+
+0.3.2 — Migrate customized harness adapters during installation
+Source revision: 569a7c7bac5ab7dcceb382a28b9042833faea013
+
+With no harness names, forge install discovers existing adapters in scope.
+It recognizes OpenCode's legacy command/ directory and flat workflow skills.
+On adapter conflicts, forge install asks the calling LLM to migrate local
+rules to the verified release. Preview with --dry-run --json and return
+the migration request ID and file decisions via --reply FILE or --reply -.
+Choose preserve_metadata to retain custom native headers or TOML settings.
+Check the result with --check. Changes to local or upstream prompts reopen
+the migration. No session conversion is needed. Check adapters even when
+the executable is already current.
+
+0.3.1 — Run FORGE inside your coding harness
+Source revision: 31afd6ca8bb36258e16f5c2b18eb983761f24843
+
+The harness calls FORGE. Preview: forge execute SESSION --recursive --json
+Apply: add --by ACTOR --apply. Use a committed, approved plan.
+Brainstorm, research, plan, validate and approve separately. Markdown
+sessions follow ordered batches with isolated parallel worktrees or a
+single branch. No tracker is required. Each child needs separate approval.
+Historical sessions never gain execution rights through discovery.
+On waiting, return one reply or up to 64 independent task replies as a JSON
+array with --reply -. Send splits individually. Remove the old harness key
+from configs and stop using the 0.3.0 run command, --goal and --rounds.
+OpenCode, Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot and Kiro
+share eleven entries, including forge-context, forge-artifact and forge-checks.
+Use forge artifact list|show|add|update|remove for session Markdown. Edits
+and removals check content digests. Validation pins supplementary documents.
+Preview committed checks.md fences with forge checks SESSION --json.
+Select entry points with --block 1,3. Repeat with --apply --digest DIGEST
+to run the reviewed selection. Add --task TASK on both calls to obtain a
+revision-bound reply for the pending checks verification.
+
+0.3.0 — Run a session to its next decision
+Source revision: 3d63fd530ba225817a5fe6a479ac56f386d98497
+
+Introduced protocol 1, scoped commits, configured checks, reviewed integration
+and optional ticket synchronization. Existing plans and events need no
+conversion. The execution interface changed in 0.3.1.
+
+0.2.1 — Project-defined verification
+Source revision: 572c3703af735670a30890574d2521746e4e2348
+
+All check names follow the same rules. Use --receipt REF or --receipt-file
+with JSON fields revision, check, outcome (pass/fail) and receipt (a string).
+Update file producers before writing new evidence. Old events replay without
+conversion. Migrations suggest "checks"; edit it to match the project's plan.
+
+0.2.0 — Recursive orchestration
+Source revision: b36587e480d0918695606e44f1da011eeefd2747
+
+Compatibility: Reads 0.1 native plans and events without migration. Historical
+Markdown stays read-only. Upgrade every writer in a shared clone before using
+0.2: old clients cannot enforce repository-wide ownership or read new parent
+contracts, task gates, delegated or accepted events. Keep dispatcher refs.
+
+Agent decisions (use --json):
+- Verify updates offline: forge update check --guide update.txt
+  [--candidate FILE]. Run with the trusted installed CLI, never the download.
+- Inspect: forge tree SESSION --depth 3; forge context SESSION --recursive
+  --since CURSOR for a repeated query. Hashes cover committed descendants.
+- Schedule: forge next SESSION --recursive; forge dispatch SESSION --recursive
+  --limit 8. Preview first. Claims respect other local native dispatchers,
+  including pending claims. Paused ancestors block descendant execution.
+- Delegate: forge task split SESSION TASK --into CHILD or forge session add
+  CHILD --parent SESSION --task TASK. Apply with --by ACTOR --apply. Commit
+  the parent event, then edit, publish, approve and commit the child separately.
+  Child paths stay inside the parent task. [[task.gate]] pins a prerequisite.
+- Accept: preview forge integrate SESSION TASK for a completed child. Apply
+  with --revision CHILD_HEAD --apply and commit the acceptance event. This
+  closes the delegation. Ordinary tasks still need forge complete.
+- Count executable leaves once: forge analytics SESSION --recursive.
+
+0.1.0 — Standalone Rust CLI
+Source revision: c5a26bbece5ac84ba45e2de9db39e0f61bd60e31
+Git-native drafts, event replay, approvals, worktrees, review, check receipts,
+integration, legacy migration, local analytics and six agent adapters.
