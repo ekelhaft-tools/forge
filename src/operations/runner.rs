@@ -9,6 +9,7 @@ use super::{
     Graph, Repo, Result, Snapshot, Task, Worktree, emit, git, json, model, placement, session,
 };
 use crate::events::{Decision, Outcome};
+use crate::usage::Usage;
 use hooks::Config;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,9 +45,18 @@ pub struct Execute {
 #[derive(Deserialize)]
 struct Reply {
     request_id: String,
+    /// Optional: the model that did the work, as the harness names it.
+    #[serde(default)]
+    model: Option<String>,
+    /// Optional: the tokens and cost the harness reported for this work.
+    #[serde(default)]
+    usage: Option<Usage>,
     #[serde(flatten)]
     answer: Answer,
 }
+
+/// The model and usage a harness reported with a reply, both optional.
+type Report = (Option<String>, Option<Usage>);
 
 #[derive(Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
@@ -83,6 +93,11 @@ impl Reply {
         .map_err(|e| format!("reply: {e}"))?;
         if !(1..=64).contains(&replies.len()) {
             return Err("expected 1–64 replies".into());
+        }
+        // One invalid report rejects the whole batch before the first write.
+        for reply in &replies {
+            crate::usage::check(reply.model.as_deref(), reply.usage.as_ref())
+                .map_err(|e| format!("reply {}: {e}", reply.request_id))?;
         }
         Ok(replies)
     }
@@ -597,7 +612,8 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
                         pass.blockers
                     )
                 })?;
-            writes::answer(&graph, &trees, req, reply.answer, &opts)?;
+            let report = (reply.model, reply.usage);
+            writes::answer(&graph, &trees, req, reply.answer, report, &opts)?;
             steps.push(json!({"action":req.request,"session":req.session,"task":req.task}));
             continue;
         }
@@ -608,7 +624,8 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
             if packet.request_id != id {
                 return Err("stale check result discarded".into());
             }
-            writes::answer(&graph, &trees, packet, answer, &opts)?;
+            // Configured checks run without a model and report no usage.
+            writes::answer(&graph, &trees, packet, answer, Report::default(), &opts)?;
             steps.push(json!({"action":"verify","session":packet.session,"task":packet.task,"check":packet.context["check"]}));
             continue;
         }

@@ -6,6 +6,8 @@ use std::{fs, path::Path};
 mod checks;
 #[path = "markdown.rs"]
 mod markdown;
+#[path = "usage.rs"]
+mod usage;
 
 const PLAN: &str = r#"version = 1
 title = "Document software"

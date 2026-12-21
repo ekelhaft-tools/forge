@@ -68,10 +68,13 @@ pub fn split(
     json: bool,
 ) -> Result<()> {
     let _lock = opts.apply.then(|| session::lock(repo)).transpose()?;
-    let (value, text) = prepare(repo, id, key, child, opts, None)?;
+    let (value, text) = prepare(repo, id, key, child, opts, None, Report::default())?;
     session::emit(json, value, text);
     Ok(())
 }
+
+/// The model and usage a harness reported with a reply, both optional.
+pub type Report = (Option<String>, Option<crate::usage::Usage>);
 
 /// The runner already owns the repository writer lock.
 pub fn delegate(
@@ -81,13 +84,14 @@ pub fn delegate(
     child: &str,
     by: &str,
     tasks: Vec<model::Task>,
+    report: Report,
 ) -> Result<PathBuf> {
     let opts = SplitOptions {
         by: Some(by.into()),
         worktree: None,
         apply: true,
     };
-    let (value, _) = prepare(repo, id, key, child, &opts, Some(tasks))?;
+    let (value, _) = prepare(repo, id, key, child, &opts, Some(tasks), report)?;
     Ok(PathBuf::from(
         value["path"].as_str().ok_or("missing child path")?,
     ))
@@ -100,7 +104,9 @@ fn prepare(
     child: &str,
     opts: &SplitOptions,
     tasks: Option<Vec<model::Task>>,
+    report: Report,
 ) -> Result<(serde_json::Value, String)> {
+    let (mut model, mut usage) = report;
     for name in [id, key, child] {
         model::id(name)?;
     }
@@ -268,6 +274,8 @@ fn prepare(
                     child: child.into(),
                     base: base.clone(),
                     by: opts.by.clone().ok_or("missing --by")?,
+                    model: model.take(),
+                    usage: usage.take(),
                 },
             )?;
             Ok(())

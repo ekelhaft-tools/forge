@@ -136,6 +136,11 @@ task replies is also valid. Send an authorized split individually.
 - `handoff`: prepare a reviewable PR or draft against the default branch
   under repository policy. Return `result: handoff`, `by` and the actual
   `pr` URL, or `bypass` with the user's explicit reason. Never invent a PR.
+- Usage, optional for any result: add top-level `model` and `usage`
+  (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+  `cache_write_tokens`, `cost` with a decimal-string `amount` and a
+  `currency` such as `USD`) only with figures the harness itself reports.
+  Omit anything unknown and never estimate.
 - `resolve` or `blocked`: stop and reconcile. `done`: report the result.
   Resume without replaying consumed replies. FORGE handles commits, checks,
   verified session merges and the archive record. Use `forge report SESSION`

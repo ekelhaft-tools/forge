@@ -785,7 +785,13 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
         }
         Submit { task, by, .. } => {
             let (revision, _) = submission(repo, &state, &task)?;
-            Action::Submitted { task, by, revision }
+            Action::Submitted {
+                task,
+                by,
+                revision,
+                model: None,
+                usage: None,
+            }
         }
         Review {
             task,
@@ -800,6 +806,8 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
             revision,
             decision,
             note,
+            model: None,
+            usage: None,
         },
         Verify {
             task,
@@ -824,6 +832,8 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
                 outcome,
                 receipt,
                 evidence,
+                model: None,
+                usage: None,
             }
         }
         Complete { task, .. } => {

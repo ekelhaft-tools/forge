@@ -139,6 +139,7 @@ impl Graph {
 }
 
 pub fn projection(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
+    let mut prices = None;
     let (kind, id, depth, limit, since, known) = match cmd {
         Command::Tree {
             session,
@@ -153,7 +154,17 @@ pub fn projection(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
             since,
             known,
         ),
-        Command::Analytics { session, .. } => ("analytics", session, 0, 0, None, vec![]),
+        Command::Analytics {
+            session,
+            prices: file,
+            ..
+        } => {
+            prices = file
+                .as_deref()
+                .map(crate::usage::Prices::load)
+                .transpose()?;
+            ("analytics", session, 0, 0, None, vec![])
+        }
         Command::Context {
             session,
             limit,
@@ -216,11 +227,19 @@ pub fn projection(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
         total.unresolved,
         total.longest_chain
     );
+    let mut usage = None;
     if kind == "analytics" {
         text.push_str(&format!(
             "\n{} change requests / {} reviews · {} failures / {} checks",
             total.change_requests, total.reviews, total.failed_checks, total.checks
         ));
+        let mut ledgers = vec![];
+        for (name, _) in &order {
+            ledgers.push((name.as_str(), &graph.node(name)?.state.usage));
+        }
+        let (value, summary) = crate::usage::summarize(&ledgers, prices.as_ref());
+        text.push_str(&format!("\n{summary}"));
+        usage = Some(value);
     }
     let mut bytes = serde_json::to_vec(&ancestors)
         .map_err(|e| e.to_string())?
@@ -278,11 +297,11 @@ pub fn projection(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
         }
         rows.push(row);
     }
-    emit(
-        json,
-        json!({"scope":"local_committed_native","session":id,"cursor":cursor,
-        "ancestors":ancestors,"unchanged_subtrees":unchanged,"totals":total,"omitted":order.len()-rows.len(),"sessions":rows}),
-        text,
-    );
+    let mut value = json!({"scope":"local_committed_native","session":id,"cursor":cursor,
+    "ancestors":ancestors,"unchanged_subtrees":unchanged,"totals":total,"omitted":order.len()-rows.len(),"sessions":rows});
+    if let Some(usage) = usage {
+        value["usage"] = usage;
+    }
+    emit(json, value, text);
     Ok(())
 }

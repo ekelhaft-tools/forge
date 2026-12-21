@@ -1,5 +1,6 @@
 use super::{
-    Answer, Execute, Graph, Repo, Request, Result, Step, Worktree, placement, session, snapshot,
+    Answer, Execute, Graph, Repo, Report, Request, Result, Step, Worktree, placement, session,
+    snapshot,
 };
 use crate::{
     events::{Action, State},
@@ -88,8 +89,10 @@ pub(super) fn answer(
     trees: &[Worktree],
     req: &Request,
     answer: Answer,
+    report: Report,
     opts: &Execute,
 ) -> Result<()> {
+    let (model, usage) = report;
     let id = &req.session;
     let view = snapshot(graph, trees, id)?;
     let state = &view.state;
@@ -108,6 +111,8 @@ pub(super) fn answer(
                 revision: head.clone(),
                 pr,
                 bypass,
+                model,
+                usage,
             },
             "record PR handoff",
         );
@@ -161,13 +166,15 @@ pub(super) fn answer(
                 task,
                 by: by.into(),
                 revision,
+                model,
+                usage,
             }
         }
         ("implement", Answer::Split { child, tasks }) => {
             if !opts.recursive {
                 return Err("split replies require --recursive".into());
             }
-            let path = graph::delegate(repo, id, &task, &child, by, tasks)?;
+            let path = graph::delegate(repo, id, &task, &child, by, tasks, (model, usage))?;
             records(repo, state, head, "delegate task")?;
             let child_repo = Repo::open(&path)?;
             return draft(&child_repo, &child, &revision);
@@ -180,6 +187,8 @@ pub(super) fn answer(
                 by,
                 decision,
                 note,
+                model,
+                usage,
             }
         }
         ("verify", Answer::Verified { outcome, receipt }) => {
@@ -192,6 +201,8 @@ pub(super) fn answer(
                 outcome,
                 receipt,
                 evidence: None,
+                model,
+                usage,
             }
         }
         _ => return Err(format!("wrong result for {} request", req.request)),

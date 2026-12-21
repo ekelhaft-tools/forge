@@ -323,7 +323,9 @@ and `issues` in diagnostics, not only the process exit code.
 Markdown status counts from native event history. The longest chain counts
 tasks. Peak claims is the highest simultaneous open claim count within a
 single session. Retries and failed verifications count even after a later
-pass. There are no clocks, telemetry, token estimates or external calls.
+pass. FORGE never estimates tokens, keeps no clocks or telemetry and makes
+no external calls: it shows token usage only where a harness reported it
+and says "not reported" otherwise.
 `report [SESSION]` renders Markdown for a PR, or structured data plus the
 Markdown with `--json`. It does not publish anything.
 
@@ -394,6 +396,52 @@ the same refs give the same output. The command is read-only: it takes no
 lock, writes no file, refreshes no Git index and makes no network call. It
 exits 0 whenever it runs, with or without items and with unavailable
 repositories; only a command error such as a non-Git `--repo` fails.
+
+### Token usage and cost
+
+A harness may add `model` and `usage` to any execute reply (see Request
+protocol 1). FORGE validates both and stores them on the event the reply
+produces: `Submitted`, `Verified`, `Reviewed`, `Delegated` or `HandedOff`.
+Events are committed, so the figures become part of the session history
+and travel with its branch: anyone who can read the branch can read them.
+A harness working on a public repository can leave the fields out. FORGE
+releases without this feature cannot replay sessions that contain them.
+
+`analytics` adds a `usage` object. Input, output, cache read and cache
+write tokens stay apart and are never combined into one total or ranking:
+each kind has its own sum, report count and ranking of the largest replies
+(`top`) and tasks (`tasks`, with attempts, retries, reviews and
+verifications). `shares` gives each kind's percentage of all tokens in the
+replies that reported all four kinds.
+`models` compares replies, tokens, costs, submissions, first-pass
+approvals, change requests, failed checks and completed tasks per model;
+`per_completed_task` averages each figure over the implementation replies
+of completed submissions that reported it, with the number of reports;
+earlier retries, reviews and verifications are not part of it. Each `top`
+and `tasks` list holds at most five entries and `models` at most twenty,
+by number of replies; `omitted` counts the rest. A token sum beyond the
+64-bit range is written as a decimal string. A missing token figure stays
+`null` or "not reported", never zero, and a cost list without entries is
+empty. Without any report the text output says `Usage: not reported`.
+
+Costs come from the harness (`usage.cost`) or from a local price list in
+TOML, priced per million tokens:
+
+```toml
+currency = "USD"
+[models.example-model-a]
+input = "1.00"
+output = "4.00"
+cache_read = "0.10"
+cache_write = "1.25"
+```
+
+`analytics [SESSION] [--recursive] --prices FILE` prices each reply whose
+model and every reported token kind have a price, rounded once per reply,
+and counts replies with token figures it cannot price as `unpriced`. FORGE ships no prices and fetches none.
+A cost ranking appears only when every reply with usage has a cost in a
+single currency; it takes the reported cost and, where none was reported,
+the priced one. Amounts are decimal strings; currencies are not converted.
 
 ### Historical sessions
 
@@ -602,6 +650,16 @@ The remaining fields are:
 | `review` | Independently inspect `git diff BASE REVISION` in the packet's checkout. Return `{"result":"reviewed","decision":"approve","by":"peer","note":"Reviewed usage"}` or `changes`. The reviewer must differ from the owner. |
 | `handoff` | Provide the actual default-branch PR or draft: `{"result":"handoff","by":"owner","pr":"https://example.org/project/pull/42"}`. Use `bypass` instead of `pr` only with the user's explicit reason. |
 | `resolve` | Integration stopped before changing the dispatcher. Inspect both pins, reconcile outside the loop and resume. A changed submission needs fresh checks and review. |
+
+An `implemented`, `split`, `verified`, `reviewed` or `handoff` response may
+also carry `model`, the model ID as the harness names it (one line), and
+`usage` with what the harness measured for this work:
+`{"input_tokens":12000,"output_tokens":800,"cache_read_tokens":40000,"cache_write_tokens":2000,"cost":{"amount":"0.42","currency":"USD"}}`.
+Every member is optional, but `usage` needs at least one. Counts are
+integers up to 10^12, `amount` is a decimal string with at most nine digits
+on each side of the point and `currency` three capital letters. An unknown
+member of `usage` or an invalid report rejects the whole batch before any
+write. Omit what was not measured; never estimate.
 
 ### Executable `checks.md`
 
@@ -867,7 +925,8 @@ same pin. Ordinary leaf integrations still require `complete`.
 
 `tree` (depth 0–32), `context --recursive` (one level, bounded) and
 `analytics --recursive` summarize **committed** native sessions. Delegated
-nodes contribute their child leaf counts and dependency depth. Use `--since
+nodes contribute their child leaf counts and dependency depth;
+`analytics --recursive` sums reported usage over the whole tree. Use `--since
 CURSOR` for an identical tree/context query, or repeat `--known HASH` with
 full subtree hashes to omit unchanged branches while retaining their totals.
 Use `next --recursive` for live decisions and `handoff SESSION TASK --json`

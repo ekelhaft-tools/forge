@@ -1,6 +1,7 @@
 use crate::{
     Result, git,
     model::{self, Plan},
+    usage::{Ledger, Observed, Usage, Verdict, Work},
 };
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,10 @@ pub enum Action {
         revision: String,
         pr: Option<String>,
         bypass: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
     },
     Paused {
         by: String,
@@ -69,6 +74,10 @@ pub enum Action {
         child: String,
         base: String,
         by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
     },
     Accepted {
         task: String,
@@ -82,6 +91,10 @@ pub enum Action {
         task: String,
         by: String,
         revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
     },
     Reviewed {
         task: String,
@@ -89,6 +102,10 @@ pub enum Action {
         revision: String,
         decision: Decision,
         note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
     },
     Verified {
         task: String,
@@ -98,12 +115,89 @@ pub enum Action {
         receipt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         evidence: Option<Box<crate::evidence::Envelope>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<Usage>,
     },
     Completed {
         task: String,
         integrated: String,
     },
     Archived,
+}
+
+impl Action {
+    /// The model and usage a harness reported with the reply that produced
+    /// this work event. Other actions never carry a report.
+    fn report(&self) -> (Option<&str>, Option<&Usage>) {
+        match self {
+            Self::Submitted { model, usage, .. }
+            | Self::Reviewed { model, usage, .. }
+            | Self::Verified { model, usage, .. }
+            | Self::HandedOff { model, usage, .. }
+            | Self::Delegated { model, usage, .. } => (model.as_deref(), usage.as_ref()),
+            // Every variant is listed so that a new carrier of usage cannot
+            // skip validation unnoticed.
+            Self::Published
+            | Self::Authorized { .. }
+            | Self::Paused { .. }
+            | Self::Resumed { .. }
+            | Self::Aborted { .. }
+            | Self::Released { .. }
+            | Self::Approved { .. }
+            | Self::Claimed { .. }
+            | Self::Accepted { .. }
+            | Self::Completed { .. }
+            | Self::Archived => (None, None),
+        }
+    }
+
+    /// The usage ledger's view of a work event.
+    fn observation(&self) -> Option<Observed> {
+        let (task, work, verdict) = match self {
+            Self::Submitted { task, .. } => (Some(task), Work::Implement, Verdict::None),
+            Self::Reviewed { task, decision, .. } => (
+                Some(task),
+                Work::Review,
+                if *decision == Decision::Approve {
+                    Verdict::Approved
+                } else {
+                    Verdict::Changes
+                },
+            ),
+            Self::Verified { task, outcome, .. } => (
+                Some(task),
+                Work::Verify,
+                if *outcome == Outcome::Fail {
+                    Verdict::Failed
+                } else {
+                    Verdict::None
+                },
+            ),
+            Self::Delegated { task, .. } => (Some(task), Work::Split, Verdict::None),
+            Self::HandedOff { .. } => (None, Work::Handoff, Verdict::None),
+            Self::Published
+            | Self::Authorized { .. }
+            | Self::Paused { .. }
+            | Self::Resumed { .. }
+            | Self::Aborted { .. }
+            | Self::Released { .. }
+            | Self::Approved { .. }
+            | Self::Claimed { .. }
+            | Self::Accepted { .. }
+            | Self::Completed { .. }
+            | Self::Archived => return None,
+        };
+        let (model, usage) = self.report();
+        Some(Observed {
+            task: task.cloned(),
+            work,
+            verdict,
+            model: model.map(Into::into),
+            usage: usage.cloned(),
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -227,6 +321,8 @@ pub struct State {
     pub aborted: Option<String>,
     pub tasks: BTreeMap<String, Progress>,
     pub metrics: Metrics,
+    /// Work events with their reported usage, for analytics.
+    pub usage: Ledger,
     pub workflow: Option<crate::workflow::Contract>,
 }
 
@@ -260,6 +356,7 @@ impl State {
             aborted: None,
             tasks,
             metrics: Metrics::default(),
+            usage: Ledger::default(),
             workflow: None,
         }
     }
@@ -439,6 +536,13 @@ impl State {
         if self.count == 0 && !matches!(action, Action::Published | Action::Authorized { .. }) {
             return Err("publish the plan first".into());
         }
+        let (model, usage) = action.report();
+        crate::usage::check(model, usage)?;
+        let seen = action.observation();
+        let completed = match &action {
+            Action::Completed { task, .. } => Some(task.clone()),
+            _ => None,
+        };
         match &action {
             Action::Paused { by, reason }
             | Action::Aborted { by, reason }
@@ -484,6 +588,8 @@ impl State {
                 revision,
                 pr,
                 bypass,
+                model: _,
+                usage: _,
             } => {
                 model::id(&by)?;
                 git::oid(&revision)?;
@@ -555,6 +661,8 @@ impl State {
                 child,
                 base,
                 by,
+                model: _,
+                usage: _,
             } => {
                 model::id(&by)?;
                 model::id(&child)?;
@@ -608,7 +716,13 @@ impl State {
                 p.accepted = Some(Proof { digest, tip });
                 self.metrics.accepted += 1;
             }
-            Action::Submitted { task, by, revision } => {
+            Action::Submitted {
+                task,
+                by,
+                revision,
+                model: _,
+                usage: _,
+            } => {
                 git::oid(&revision)?;
                 let progress = self.tasks.get_mut(&task).ok_or("unknown task")?;
                 if progress.child.is_some()
@@ -631,6 +745,8 @@ impl State {
                 revision,
                 decision,
                 note,
+                model: _,
+                usage: _,
             } => {
                 model::id(&by)?;
                 model::text(&note)?;
@@ -669,6 +785,8 @@ impl State {
                 outcome,
                 receipt,
                 evidence,
+                model: _,
+                usage: _,
             } => {
                 model::text(&receipt)?;
                 if self.awaiting_wave(&task, false) {
@@ -715,6 +833,13 @@ impl State {
                 }
                 self.archived = true;
             }
+        }
+        // Only a transition that passed every check reaches the ledger.
+        if let Some(seen) = seen {
+            self.usage.observe(seen);
+        }
+        if let Some(task) = completed {
+            self.usage.completed(&task);
         }
         Ok(())
     }

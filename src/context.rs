@@ -8,7 +8,7 @@ use crate::{Result, legacy, session};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 struct Inventory {
     repo: Repo,
@@ -116,6 +116,8 @@ pub(crate) struct Row {
 pub(crate) struct View {
     #[serde(skip)]
     metrics: crate::events::Metrics,
+    #[serde(skip)]
+    usage: crate::usage::Ledger,
     #[serde(flatten)]
     pub(crate) summary: Summary,
     pub(crate) digest: Option<String>,
@@ -137,6 +139,7 @@ impl View {
         Self {
             summary,
             metrics: Default::default(),
+            usage: Default::default(),
             digest: None,
             approved_by: None,
             events: 0,
@@ -197,6 +200,7 @@ impl View {
         view.approved_by = state.approved_by;
         view.events = state.count;
         view.metrics = state.metrics;
+        view.usage = state.usage;
         view.last_event = state.last;
         let batches: BTreeMap<_, _> = state
             .plan
@@ -434,7 +438,16 @@ struct Totals {
     longest_chain: usize,
 }
 
-pub fn analytics(dir: &Path, filter: Option<String>, json: bool) -> Result<()> {
+pub fn analytics(
+    dir: &Path,
+    filter: Option<String>,
+    prices: Option<PathBuf>,
+    json: bool,
+) -> Result<()> {
+    let prices = prices
+        .as_deref()
+        .map(crate::usage::Prices::load)
+        .transpose()?;
     let Inventory {
         repo,
         mut refs,
@@ -453,8 +466,9 @@ pub fn analytics(dir: &Path, filter: Option<String>, json: bool) -> Result<()> {
     let mut held = 0;
     let mut total_events = 0;
     let mut events = crate::events::Metrics::default();
+    let mut ledgers = vec![];
     for (id, rev) in &refs {
-        let view = match snapshot(&repo, &mut blobs, id, rev) {
+        let mut view = match snapshot(&repo, &mut blobs, id, rev) {
             Ok(view) => view,
             Err(e) => {
                 errors.insert(id, e);
@@ -482,6 +496,7 @@ pub fn analytics(dir: &Path, filter: Option<String>, json: bool) -> Result<()> {
                 events.delegations += m.delegations;
                 events.accepted += m.accepted;
                 events.peak_claims = events.peak_claims.max(m.peak_claims);
+                ledgers.push((id.as_str(), std::mem::take(&mut view.usage)));
                 &mut native
             }
         };
@@ -511,11 +526,14 @@ pub fn analytics(dir: &Path, filter: Option<String>, json: bool) -> Result<()> {
         events.failed_checks,
         events.checks
     );
+    let ledgers: Vec<_> = ledgers.iter().map(|(id, l)| (*id, l)).collect();
+    let (usage, usage_text) = crate::usage::summarize(&ledgers, prices.as_ref());
     session::emit(
         json,
         json!({"scope":"local_committed_refs","session":filter,"total":refs.len(),"native":native,"legacy":legacy,
-        "held":held,"event_count":total_events,"events":events,"no_plan":no_plan,"incompatible":errors}),
-        text,
+        "held":held,"event_count":total_events,"events":events,"no_plan":no_plan,"incompatible":errors,
+        "usage":usage}),
+        format!("{text}\n{usage_text}"),
     );
     Ok(())
 }

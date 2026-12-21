@@ -15,6 +15,7 @@ mod operations;
 mod placement;
 mod session;
 mod update;
+mod usage;
 mod workflow;
 
 use clap::{Parser, Subcommand};
@@ -51,6 +52,9 @@ enum Command {
         session: Option<String>,
         #[arg(long)]
         recursive: bool,
+        /// Local TOML price list per model and token kind (per million tokens).
+        #[arg(long)]
+        prices: Option<PathBuf>,
     },
     /// Show committed native session trees and their subtree identities.
     Tree {
@@ -364,7 +368,8 @@ fn main() -> std::process::ExitCode {
         Command::Analytics {
             session,
             recursive: false,
-        } => context::analytics(dir, session, cli.json),
+            prices,
+        } => context::analytics(dir, session, prices, cli.json),
         cmd @ (Command::Tree { .. }
         | Command::Analytics {
             recursive: true, ..
