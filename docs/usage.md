@@ -260,6 +260,7 @@ with no staged or local edits. No operation stages or commits the result.
 ```sh
 "$F" doctor --json
 "$F" next --json
+"$F" overlaps --json
 "$F" analytics --json
 "$F" -C ../player context playback
 "$F" -C ../player context playback --task T2
@@ -324,6 +325,35 @@ git -C ../player show "$REV":.forge/sessions/playback/status.md
 Worktree roles come from Git's registration and branch spelling. `orphan_task`
 means the local dispatcher ref was absent. `archived_path`, `locked` and
 `prunable` are independent hints. No checkout is cleaned up or moved.
+
+### Overlapping sessions
+
+```sh
+"$F" overlaps --json
+"$F" -C ../player overlaps playback --json
+"$F" -C ../player overlaps playback --task T2 --json
+```
+
+`overlaps [SESSION] [--task ID]` compares the declared scope of open work
+across all local `forge/<session>/session` refs, offline and without writing.
+Two tasks of different sessions overlap when an owned path equals the other
+or is its directory prefix, the rule that also blocks claims. Every
+overlapping path pair is listed. Tasks of one session are not compared, nor
+a delegated task with its child sessions: plan validation and inherited
+scope govern them. Archived, aborted, complete and merged sessions are
+skipped, as are `done`, `aborted`, `dropped` and `skipped` tasks. Sessions
+without a plan appear under `unscoped`, unreadable ones under `incompatible`.
+
+Each side has `status`, `reserved` (an owner holds the paths until
+integration, so a claim on the other side waits) and `exact` (false when a
+legacy `Files` field was annotated). `waiting` lists `submitted` and
+`approved` tasks oldest first, with `since`, `age_seconds` at `as_of` and
+their number of overlaps. `since` is the committer date of the dispatcher
+commit that recorded the current submission: uncommitted events are
+invisible, rewritten dispatcher history resets it, and an undatable entry
+keeps a null age. `SESSION` limits pairs and waiting work to that session
+and puts it on the left; `--task` narrows further. Owned paths are a
+forecast; `diff` shows what a task actually changed.
 
 ## Migrate a legacy session
 
