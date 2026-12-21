@@ -144,6 +144,12 @@ enum Command {
     Install(install::Options),
     /// Enumerate committed local session refs, or inspect a named session.
     Status { session: Option<String> },
+    /// Forecast overlapping owned paths of open sessions and waiting work. Read-only.
+    Overlaps {
+        session: Option<String>,
+        #[arg(long, requires = "session")]
+        task: Option<String>,
+    },
     /// Give an agent a compact handoff; infer the session from the branch.
     Context {
         session: Option<String>,
@@ -368,6 +374,7 @@ fn main() -> std::process::ExitCode {
             git::Repo::open(dir).and_then(|repo| operations::run(&repo, cmd, cli.json))
         }
         Command::Status { session: None } => context::status(dir, cli.json),
+        Command::Overlaps { session, task } => context::overlaps(dir, session, task, cli.json),
         Command::Worktrees => {
             git::Repo::open(dir).and_then(|repo| context::worktrees(&repo, cli.json))
         }

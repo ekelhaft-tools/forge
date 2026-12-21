@@ -1,3 +1,6 @@
+mod overlaps;
+pub use overlaps::overlaps;
+
 use crate::events::{Progress, State};
 use crate::git::{self, Blobs, PLAN_LIMIT, Repo};
 use crate::model::{self, Task};

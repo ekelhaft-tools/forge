@@ -6,6 +6,8 @@ use tempfile::TempDir;
 
 #[path = "workflow/install.rs"]
 mod install;
+#[path = "workflow/overlaps.rs"]
+mod overlaps;
 #[path = "workflow/runner.rs"]
 mod runner;
 
