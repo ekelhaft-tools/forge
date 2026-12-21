@@ -74,6 +74,12 @@ pub(crate) enum State {
     Clean,
     /// Not in the target; merging it conflicts on these paths.
     Conflict { files: Vec<String> },
+    /// Shares no commit with the target, so Git refuses to merge it: a
+    /// branch from before the target's history was rewritten, or one that
+    /// was started without it.
+    Unrelated,
+    /// The probe failed; `error` is Git's message.
+    Error { error: String },
 }
 
 /// A branch outside the target, with the session tips it contains.
@@ -162,16 +168,20 @@ impl Probe {
     }
 
     /// Probe session branches as `(id, revision)`, several at a time; the
-    /// results keep the input order. Clean branches are remembered for
+    /// results keep the input order, and a failed probe is a
+    /// [`State::Error`] of its own branch. Clean branches are remembered for
     /// [`Probe::pair`], and every branch outside the target for
     /// [`Probe::bases`].
-    pub(crate) fn states(&mut self, branches: &[(&str, &str)]) -> Vec<Result<State>> {
+    pub(crate) fn states(&mut self, branches: &[(&str, &str)]) -> Vec<State> {
         let found = parallel(branches, |(id, rev)| self.examine(id, rev));
-        let states: Vec<Result<State>> = found
+        let states: Vec<State> = found
             .into_iter()
             .zip(branches)
             .map(|(result, (id, rev))| {
-                let (state, landed) = result?;
+                let (state, landed) = match result {
+                    Ok(found) => found,
+                    Err(error) => return State::Error { error },
+                };
                 if let Some(landed) = landed {
                     self.landed.insert((*rev).to_owned(), landed);
                 }
@@ -183,7 +193,7 @@ impl Probe {
                             tips: BTreeSet::new(),
                         });
                 }
-                Ok(state)
+                state
             })
             .collect();
         // Bases only annotate the states; without them `on` stays empty.
@@ -252,6 +262,10 @@ impl Probe {
                 .is_some_and(|local| self.contains(local, rev))
         {
             return Ok((State::Integrated, None));
+        }
+        // Git would refuse the merge; say why instead of failing.
+        if self.scratch.merge_base(&self.revision, rev)?.is_none() {
+            return Ok((State::Unrelated, None));
         }
         let tree = match self.scratch.merge(&self.revision, rev)? {
             Merge::Conflict(files) => return Ok((State::Conflict { files }, None)),
@@ -353,12 +367,16 @@ pub(crate) struct Branch {
     pub(crate) state: State,
 }
 
-/// Two finished branches that each merge cleanly but not one after the other.
+/// Two finished branches that each merge cleanly but not one after the other,
+/// or whose pair probe failed.
 #[derive(Debug, Serialize)]
 pub(crate) struct Collision {
     pub(crate) first: String,
     pub(crate) second: String,
     pub(crate) files: Vec<String>,
+    /// Git's message when the pair probe failed; `files` is then empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -371,13 +389,10 @@ pub(crate) struct Report {
 }
 
 /// Probe every session branch that was not given up. Pairs are probed only
-/// among finished branches that merge cleanly; `selected` narrows the result
-/// to one session.
-pub(crate) fn report(
-    probe: &mut Probe,
-    sessions: &[&Summary],
-    selected: Option<&str>,
-) -> Result<Report> {
+/// among finished branches that merge cleanly, so never with an unrelated
+/// one; `selected` narrows the result to one session. A failed probe is
+/// reported with its branch or pair and never fails the report.
+pub(crate) fn report(probe: &mut Probe, sessions: &[&Summary], selected: Option<&str>) -> Report {
     let mut integrated = 0;
     let mut branches = vec![];
     let live: Vec<&&Summary> = sessions.iter().filter(|s| !aborted(s)).collect();
@@ -386,7 +401,6 @@ pub(crate) fn report(
         .map(|s| (s.session.as_str(), s.revision.as_str()))
         .collect();
     for (s, state) in live.into_iter().zip(probe.states(&keys)) {
-        let state = state.map_err(|e| format!("{}: {e}", s.session))?;
         if state == State::Integrated {
             integrated += 1;
             continue;
@@ -412,27 +426,31 @@ pub(crate) fn report(
         .collect();
     let probe = &*probe;
     let mut pairs = vec![];
-    for ((first, second), files) in candidates.iter().zip(parallel(&candidates, |(a, b)| {
+    for ((first, second), found) in candidates.iter().zip(parallel(&candidates, |(a, b)| {
         probe.pair(&a.revision, &b.revision)
     })) {
-        if let Some(files) = files? {
-            pairs.push(Collision {
-                first: first.session.clone(),
-                second: second.session.clone(),
-                files,
-            });
-        }
+        let (files, error) = match found {
+            Ok(None) => continue,
+            Ok(Some(files)) => (files, None),
+            Err(error) => (vec![], Some(error)),
+        };
+        pairs.push(Collision {
+            first: first.session.clone(),
+            second: second.session.clone(),
+            files,
+            error,
+        });
     }
     if let Some(id) = selected {
         branches.retain(|b| b.session == id);
     }
-    Ok(Report {
+    Report {
         into: probe.name.clone(),
         revision: probe.revision.clone(),
         integrated,
         branches,
         pairs,
-    })
+    }
 }
 
 #[cfg(test)]

@@ -248,14 +248,30 @@ fn probed(s: &Summary, found: &Classified) -> bool {
 /// Work outside the target is not history. Finished work waits to be
 /// integrated, or first resolved when it conflicts with the target; a running
 /// Markdown session is open, and `forge overlaps` shows its conflicts.
-fn land(into: &str, state: Result<State>, bases: &[String], s: &Summary, found: &mut Classified) {
+///
+/// Git refuses to merge a branch that shares no history with the target, so
+/// no open pull request can land it either. Historical and archived sessions
+/// keep their classification: such branches remain after a history rewrite.
+/// A finished session whose lifecycle is still open must be rebased onto the
+/// target, or archived once its work landed another way: that needs a person.
+fn land(into: &str, state: State, bases: &[String], s: &Summary, found: &mut Classified) {
     let id = s.session.as_str();
     let finished = integration::finished(s);
-    let state = match state {
-        Ok(State::Integrated) => return,
-        Ok(state) => state,
+    match state {
+        State::Integrated => return,
+        State::Unrelated => {
+            if finished && found.open {
+                found.needs.push(need(
+                    Kind::Resolve,
+                    None,
+                    &format!("finished; no shared history with {into}"),
+                    &["overlaps", id],
+                ));
+            }
+            return;
+        }
         // Git errors may name absolute paths; `forge overlaps` shows them.
-        Err(_) => {
+        State::Error { .. } => {
             found.historical = false;
             found.needs.push(need(
                 Kind::Resolve,
@@ -265,7 +281,8 @@ fn land(into: &str, state: Result<State>, bases: &[String], s: &Summary, found: 
             ));
             return;
         }
-    };
+        State::Clean | State::Conflict { .. } => {}
+    }
     found.open |= running(s, found);
     found.historical = false;
     if !finished {
@@ -1057,6 +1074,48 @@ mod tests {
                 .needs
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn unrelated_branches_need_a_person_only_while_open() {
+        let unrelated = |mut s: Summary, counts: &[(&str, usize)], handed_off: bool| {
+            s.counts = counts.iter().map(|(k, n)| ((*k).into(), *n)).collect();
+            let mut found = classify(&s, &[], None, handed_off);
+            land("main", State::Unrelated, &[], &s, &mut found);
+            found
+        };
+        // An archived session and historical records, finished or running,
+        // stay as they are: no item, no dispatcher check.
+        let archived = unrelated(summary("archived", Some("archived"), "plan.md"), &[], false);
+        assert_eq!(archived, Classified::default());
+        for counts in [&[("done", 2)][..], &[("done", 1), ("pending", 1)]] {
+            let legacy = unrelated(
+                summary("legacy", Some("executing"), "plan.md"),
+                counts,
+                false,
+            );
+            assert!(
+                legacy.historical && !legacy.open && legacy.needs.is_empty(),
+                "{counts:?}"
+            );
+        }
+        // Finished work whose session is still open cannot land as it is.
+        let open = unrelated(summary("complete", Some("complete"), "plan.md"), &[], true);
+        assert_eq!(kinds(&open), [Kind::Resolve]);
+        assert_eq!(
+            open.needs[0].reason,
+            "finished; no shared history with main"
+        );
+        assert_eq!(open.needs[0].args, ["overlaps", "demo"]);
+        // Any other failed probe still needs a look, whatever the phase.
+        let s = summary("archived", Some("archived"), "plan.md");
+        let mut failed = classify(&s, &[], None, false);
+        let error = State::Error {
+            error: "git merge-tree: fatal".into(),
+        };
+        land("main", error, &[], &s, &mut failed);
+        assert_eq!(kinds(&failed), [Kind::Resolve]);
+        assert_eq!(failed.needs[0].reason, "cannot compare with main");
     }
 
     #[test]

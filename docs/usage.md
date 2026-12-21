@@ -401,7 +401,7 @@ there now) or `error` (see its `error` field); only `ok` repositories are read.
 | `approve` | approve a validated plan or a published native plan | `validate SESSION`, `status SESSION` |
 | `acknowledge_warnings` | read the warnings, then approve with `--ack-warnings` | `validate SESSION` |
 | `choose_direction` | pick an option from the committed brainstorm | `artifact show SESSION brainstorm` |
-| `resolve` | clear a hold, blocker, failed validation or unreadable session, or an uncommitted or unreadable dispatcher checkout; or bring a finished branch up to date where it conflicts with the integration target | `next SESSION`, `status SESSION`, `validate SESSION`, `overlaps SESSION` |
+| `resolve` | clear a hold, blocker, failed validation or unreadable session, or an uncommitted or unreadable dispatcher checkout; bring a finished branch up to date where it conflicts with the integration target or shares no history with it; or find out why a branch cannot be compared with it | `next SESSION`, `status SESSION`, `validate SESSION`, `overlaps SESSION` |
 | `resume` | resume a paused session | `status SESSION` |
 | `revalidate` | validate again after the plan changed | `validate SESSION` |
 | `changes_requested` | follow up on changes a reviewer requested for a task | `context SESSION --task ID` |
@@ -416,9 +416,10 @@ claimed, submitted or delegated tasks. Aborted sessions are not listed
 either. Historical records (legacy plans, unbound validation reports that
 `validate --apply` did not write, legacy executing or merged sessions)
 only add to the repository's `historical` count once their branch is in
-the integration target. A Markdown session whose pull request handoff is
-recorded gets no `handoff` item, since execution archives it; a hold,
-blocker or uncommitted dispatcher change still shows as `resolve`.
+the integration target or shares no history with it. A Markdown session
+whose pull request handoff is recorded gets no `handoff` item, since
+execution archives it; a hold, blocker or uncommitted dispatcher change
+still shows as `resolve`.
 
 A finished session is one whose work is done: phase `complete` or `archived`,
 a Markdown status of complete or merged, or every task `done`, `aborted`,
@@ -430,11 +431,24 @@ another session branch that is not in the target either, as a stacked pull
 request does. Integrate that one first, or compare with it via
 `overlaps SESSION --into forge/BASE/session`. This holds for legacy Markdown sessions too,
 archived ones included: a pull request may still be open. A legacy session
-with open tasks whose branch is not in the target is open work: it is not
-historical and gets the dispatcher check, and `overlaps` shows its
-conflicts. A branch that was squash-merged and then changed again on the
-target cannot be told apart from new work: delete such a branch once you
-know its work landed.
+with open tasks whose branch is not in the target, but shares history with
+it, is open work: it is not historical and gets the dispatcher check, and
+`overlaps` shows its conflicts. A branch that was squash-merged and then
+changed again on the target cannot be told apart from new work: delete such a
+branch once you know its work landed.
+
+A branch that shares no commit with the target, as session branches do after
+the target's history was rewritten or when they start from an orphan commit,
+cannot be merged: Git refuses unrelated histories, so no pull request can
+land it either. Such a branch of a historical or archived session, running
+legacy sessions included, raises no item: these are records, and the
+session's work landed another way or not at all. A finished session that is
+still open, such as a complete Markdown session whose handoff is recorded,
+is listed as `resolve` with `no shared history with TARGET`: rebase its
+branch onto the target, or archive the session once its work landed another
+way. `overlaps` names every such branch. Any other failed comparison is
+listed as `resolve` with `cannot compare with TARGET`, whatever the phase;
+`overlaps SESSION` shows Git's message.
 
 The integration target is the remote default branch (`origin/HEAD`), else
 `origin/main`, `origin/master`, `main` or `master`, as the refs stand after
@@ -558,28 +572,36 @@ and puts it on the left; `--task` narrows further. Owned paths are a
 forecast; `diff` shows what a task actually changed.
 
 ```text
-Not in origin/main @ e438e4c3: 4 branches · 1 conflicts with it · 1 colliding pair · 51 integrated
+Not in origin/main @ e438e4c3: 5 branches · 1 conflicts with it · 1 colliding pair · 51 integrated
 conflict seek (executing, finished) · 2 files: src/seek.rs, README.md
 ready to integrate: loops, sync (on waveform)
 in progress: waveform
 loops then sync · 1 file: src/deck.rs
+no shared history with origin/main: scrubber
 ```
 
 `integration` probes every session branch that was not aborted, in any
 phase, against the integration target `inbox` uses, or `--into REF`. It
 counts the branches already `integrated` and lists the rest in `branches`,
-each with `phase`, `finished`, `on` and `state`: `clean`, or `conflict` with
-the conflicting `files`. `on` names the nearest other branches in this list
-that the branch contains, so a stacked branch shows what must land before
-it; a conflict it inherits from them shows on both. `pairs` lists two finished, clean branches where the
-second conflicts once the first has landed on the target, with the
-conflicting `files`; branches that touch no common path are not merged at
-all. A branch that already conflicts with the target is not paired: bring
-it up to date first, and its pairs follow. `SESSION` limits branches and
-pairs to that session. The probe uses committed refs as they stand, without
-a fetch; merges run in a temporary object store as for `inbox`.
-`remote_only` counts session branches that exist only as remote-tracking
-refs. `integration` is null when no target is found.
+each with `phase`, `finished`, `on` and `state`: `clean`; `conflict` with
+the conflicting `files`; `unrelated` when the branch shares no commit with
+the target, so Git refuses to merge it, as after a history rewrite; or
+`error` with Git's message when the probe failed. Text output names
+unrelated branches on one line, `no shared history with TARGET`, and each
+failed probe on a line of its own. `on` names the nearest other branches in
+this list that the branch contains, so a stacked branch shows what must land
+before it; a conflict it inherits from them shows on both. `pairs` lists two
+finished, clean branches where the second conflicts once the first has
+landed on the target, with the conflicting `files`; branches that touch no
+common path are not merged at all. A branch that already conflicts with the
+target, shares no history with it or could not be probed is not paired:
+bring it up to date first, and its pairs follow. A pair whose probe fails is
+listed with its `error`, no `files`, and does not count as colliding. No
+failed probe fails the command. `SESSION` limits branches and pairs to that
+session. The probe uses committed refs as they stand, without a fetch;
+merges run in a temporary object store as for `inbox`. `remote_only` counts
+session branches that exist only as remote-tracking refs. `integration` is
+null when no target is found.
 
 ## Migrate a legacy session
 

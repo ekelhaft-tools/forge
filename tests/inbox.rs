@@ -461,6 +461,22 @@ fn legacy_on(repo: &Path, id: &str, base: &str, statuses: &[&str], files: &[(&st
         repo,
         &["switch", "-q", "-c", &format!("forge/{id}/session"), base],
     );
+    legacy_commit(repo, id, statuses, files);
+}
+
+/// As [`legacy`], but on a branch that shares no commit with `main`, as a
+/// session branch does after the target's history was rewritten.
+fn orphan(repo: &Path, id: &str, statuses: &[&str], files: &[(&str, &str)]) {
+    git(
+        repo,
+        &["switch", "-q", "--orphan", &format!("forge/{id}/session")],
+    );
+    legacy_commit(repo, id, statuses, files);
+}
+
+/// Write and commit the session records and `files` on the current branch,
+/// then return to `main`.
+fn legacy_commit(repo: &Path, id: &str, statuses: &[&str], files: &[(&str, &str)]) {
     let dir = repo.join(format!(".forge/sessions/{id}"));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("plan.md"), legacy_plan(id, statuses)).unwrap();
@@ -743,6 +759,145 @@ fn conflicting_paths_cannot_write_terminal_sequences() {
     let inbox = String::from_utf8(out.stdout).unwrap();
     assert!(inbox.contains("in 1 file: red\\u{1b}[31m.txt"), "{inbox}");
     assert!(!text.contains('\u{1b}') && !inbox.contains('\u{1b}'));
+}
+
+#[test]
+fn unrelated_branches_are_named_not_raised() {
+    let env = Env::new();
+    let repo = env.repo("app");
+    legacy(&repo, "ready", &["done"], &[("c", "ready\n")]);
+    // Records from before a history rewrite: finished, still running, and
+    // one stacked on another. `old` adds `c` too, but is never paired.
+    orphan(&repo, "old", &["done"], &[("c", "old\n")]);
+    orphan(&repo, "older", &["done", "pending"], &[("d", "d\n")]);
+    legacy_on(
+        &repo,
+        "later",
+        "forge/old/session",
+        &["done"],
+        &[("e", "e\n")],
+    );
+    let base = Command::new("git")
+        .current_dir(&repo)
+        .args(["merge-base", "main", "forge/old/session"])
+        .output()
+        .unwrap();
+    assert_eq!(base.status.code(), Some(1), "{base:?}");
+
+    let before = objects_untimed(env.snapshot(&[&repo]));
+    let overlaps = env.run(&repo, &["overlaps"]);
+    let report = &overlaps["integration"];
+    let expected: Vec<(String, String, bool)> = [
+        ("later", "unrelated", true),
+        ("old", "unrelated", true),
+        ("older", "unrelated", false),
+        ("ready", "clean", true),
+    ]
+    .iter()
+    .map(|(s, state, f)| ((*s).into(), (*state).into(), *f))
+    .collect();
+    assert_eq!(states(&overlaps), expected, "{overlaps}");
+    assert_eq!(report["integrated"], 0);
+    assert_eq!(report["branches"][0]["on"], serde_json::json!(["old"]));
+    assert_eq!(report["pairs"], serde_json::json!([]));
+
+    let out = env.forge(&repo, &["overlaps"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains(": 4 branches · 0 conflict with it · 0 colliding pairs · 0 integrated"),
+        "{text}"
+    );
+    assert!(text.contains("\nready to integrate: ready\n"), "{text}");
+    assert!(
+        text.ends_with("\nno shared history with main: later, old, older\n"),
+        "{text}"
+    );
+    let one = String::from_utf8(env.forge(&repo, &["overlaps", "old"]).stdout).unwrap();
+    assert!(
+        one.contains("\nno shared history with main: old\n"),
+        "{one}"
+    );
+
+    // Historical records stay history: no item and no dispatcher check.
+    let inbox = env.inbox_at(&repo, &["--only"]);
+    assert_eq!(kinds(&inbox), ["integrate"], "{inbox}");
+    assert_eq!(inbox["items"][0]["session"], "ready");
+    assert_eq!(inbox["repositories"][0]["sessions"], 4);
+    assert_eq!(inbox["repositories"][0]["historical"], 3);
+    let text = String::from_utf8(env.forge(&repo, &["inbox", "--only"]).stdout).unwrap();
+    assert!(text.contains("1 waiting · 1 repository"), "{text}");
+    assert_eq!(objects_untimed(env.snapshot(&[&repo])), before);
+}
+
+/// Remove the loose object of `path` at `rev`, as a damaged repository would.
+fn lose(repo: &Path, rev: &str, path: &str) {
+    let blob = git(repo, &["rev-parse", &format!("{rev}:{path}")]);
+    fs::remove_file(repo.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+}
+
+#[test]
+fn failed_probes_are_reported_per_branch_and_pair() {
+    let env = Env::new();
+    let repo = env.repo("app");
+    // Both sides change `base`: the merge needs the branch's lost content.
+    legacy(&repo, "broken", &["done"], &[("base", "branch\n")]);
+    fs::write(repo.join("base"), "main\n").unwrap();
+    commit(&repo, "main changes base");
+    lose(&repo, "forge/broken/session", "base");
+    // Each adds `c`: alone they merge, but the pair needs the lost content.
+    legacy(&repo, "ready", &["done"], &[("c", "ready\n")]);
+    legacy(&repo, "twin", &["done"], &[("c", "twin\n")]);
+    lose(&repo, "forge/twin/session", "c");
+
+    let overlaps = env.run(&repo, &["overlaps"]);
+    let report = &overlaps["integration"];
+    let expected: Vec<(String, String, bool)> = [
+        ("broken", "error", true),
+        ("ready", "clean", true),
+        ("twin", "clean", true),
+    ]
+    .iter()
+    .map(|(s, state, f)| ((*s).into(), (*state).into(), *f))
+    .collect();
+    assert_eq!(states(&overlaps), expected, "{overlaps}");
+    let error = report["branches"][0]["error"].as_str().unwrap();
+    assert!(error.starts_with("git merge-tree: "), "{error}");
+    let pair = &report["pairs"][0];
+    assert_eq!(report["pairs"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(
+        (&pair["first"], &pair["second"]),
+        (&"ready".into(), &"twin".into())
+    );
+    assert_eq!(pair["files"], serde_json::json!([]));
+    assert!(
+        pair["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("git merge-tree: ")
+    );
+
+    let out = env.forge(&repo, &["overlaps"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(" · 0 colliding pairs · "), "{text}");
+    assert!(
+        text.contains("\nready then twin · cannot compare: git merge-tree: "),
+        "{text}"
+    );
+    assert!(
+        text.contains("\ncannot compare broken with main: git merge-tree: "),
+        "{text}"
+    );
+
+    let inbox = env.inbox_at(&repo, &["--only"]);
+    assert_eq!(
+        kinds(&inbox),
+        ["resolve", "integrate", "integrate"],
+        "{inbox}"
+    );
+    assert_eq!(inbox["items"][0]["session"], "broken");
+    assert_eq!(inbox["items"][0]["reason"], "cannot compare with main");
 }
 
 fn objects_untimed(snapshot: String) -> String {

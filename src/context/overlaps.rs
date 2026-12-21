@@ -248,7 +248,7 @@ pub fn overlaps(
     let integration = match Probe::open(&repo, into.as_deref())? {
         Some(mut probe) => {
             let all: Vec<&Summary> = summaries.iter().collect();
-            Some(integration::report(&mut probe, &all, selected.as_deref())?)
+            Some(integration::report(&mut probe, &all, selected.as_deref()))
         }
         None => None,
     };
@@ -312,13 +312,14 @@ fn render_integration(report: Option<&Report>, remote_only: usize) -> String {
                 .iter()
                 .filter(|b| matches!(b.state, State::Conflict { .. }))
                 .count();
+            let colliding = report.pairs.iter().filter(|p| p.error.is_none()).count();
             text.push_str(&format!(
                 "\nNot in {} @ {}: {} · {} with it · {} · {} integrated",
                 report.into,
                 report.revision.get(..8).unwrap_or(&report.revision),
                 plural(report.branches.len(), "branch", "branches"),
                 plural(conflicts, "conflicts", "conflict"),
-                plural(report.pairs.len(), "colliding pair", "colliding pairs"),
+                plural(colliding, "colliding pair", "colliding pairs"),
                 report.integrated
             ));
             for branch in &report.branches {
@@ -349,13 +350,38 @@ fn render_integration(report: Option<&Report>, remote_only: usize) -> String {
                 }
             }
             for pair in &report.pairs {
+                let found = match &pair.error {
+                    Some(error) => format!("cannot compare: {}", integration::printable(error)),
+                    None => format!(
+                        "{}: {}",
+                        plural(pair.files.len(), "file", "files"),
+                        paths(&pair.files)
+                    ),
+                };
+                text.push_str(&format!("\n{} then {} · {found}", pair.first, pair.second));
+            }
+            let unrelated: Vec<&str> = report
+                .branches
+                .iter()
+                .filter(|b| b.state == State::Unrelated)
+                .map(|b| b.session.as_str())
+                .collect();
+            if !unrelated.is_empty() {
                 text.push_str(&format!(
-                    "\n{} then {} · {}: {}",
-                    pair.first,
-                    pair.second,
-                    plural(pair.files.len(), "file", "files"),
-                    paths(&pair.files)
+                    "\nno shared history with {}: {}",
+                    report.into,
+                    unrelated.join(", ")
                 ));
+            }
+            for branch in &report.branches {
+                if let State::Error { error } = &branch.state {
+                    text.push_str(&format!(
+                        "\ncannot compare {} with {}: {}",
+                        branch.session,
+                        report.into,
+                        integration::printable(error)
+                    ));
+                }
             }
         }
     }

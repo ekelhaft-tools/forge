@@ -332,6 +332,33 @@ impl Scratch {
         Blobs::start(self.command())
     }
 
+    /// The best common ancestor of two commits, or `None` when their histories
+    /// share no commit, as after a history rewrite or on an orphan branch.
+    pub fn merge_base(&self, one: &str, two: &str) -> Result<Option<String>> {
+        oid(one)?;
+        oid(two)?;
+        let out = self
+            .command()
+            .args(["merge-base", one, two])
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        match out.status.code() {
+            Some(0) => {
+                let raw =
+                    String::from_utf8(out.stdout).map_err(|_| "git merge-base: non-UTF-8 data")?;
+                let base = raw.trim_end();
+                oid(base)?;
+                Ok(Some(base.into()))
+            }
+            // Git exits 1 without output when no common ancestor exists.
+            Some(1) if out.stdout.is_empty() => Ok(None),
+            _ => Err(format!(
+                "git merge-base: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+        }
+    }
+
     /// `git merge-tree --write-tree` of two commits; Git 2.38 or later.
     pub fn merge(&self, ours: &str, theirs: &str) -> Result<Merge> {
         oid(ours)?;
