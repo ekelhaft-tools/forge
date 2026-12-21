@@ -22,6 +22,11 @@ git archive --format=tar HEAD Cargo.toml Cargo.lock README.md LICENSE-MIT \
 git get-tar-commit-id < "$OUT/forge.tar"
 ```
 
+The archive holds what builds and tests FORGE and what the site serves. It
+leaves out the agent setup of FORGE's own repository (`.claude/`,
+`.opencode/skills/`), the GitHub templates (`.github/`) and `.gitignore`; the
+download section on the site says so.
+
 ```sh
 # On the builder, in that private directory.
 rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
@@ -106,3 +111,15 @@ for preview.
 2. Deploy the generated directory.
 3. Follow `/ai-install.txt` once against the live site, including the tag
    comparison.
+4. Create a GitHub release for the tag so the version shows on the repository
+   page. Use the first entry of the generated `changes.txt` as the notes and
+   attach no binaries; downloads stay on the site.
+
+```sh
+awk 'NR > 4 && /^[0-9]+\.[0-9]+\.[0-9]+ — /{exit} NR > 4' target/site/changes.txt \
+  > target/notes.md
+printf '\nDownloads, checksums and the install guide: https://forge.ekelhaft.tools/\n' \
+  >> target/notes.md
+gh release create "v$VERSION" --verify-tag --title "$(head -1 target/site/changes.txt)" \
+  --notes-file target/notes.md
+```
