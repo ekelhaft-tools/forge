@@ -896,6 +896,150 @@ fn markdown_warnings_are_acknowledged_on_the_exact_artifacts() {
     d.repo.fails(&["validate", "demo", "--apply"], "frozen");
 }
 
+fn budget_rows(check: &Value) -> Vec<(String, String)> {
+    let rows = check["findings"].as_array().unwrap().iter();
+    rows.filter(|f| f["code"] == "budget")
+        .map(|f| {
+            assert_eq!(f["severity"], "warning", "{f}");
+            (
+                f["file"].as_str().unwrap().into(),
+                f["message"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn budget_warnings_need_acknowledgement_and_pin_the_committed_budget() {
+    let d = Driver::new("8", None);
+    let heavy = PLAN.replace(
+        "Document a tested change.\n",
+        &"Document a tested change.\n".repeat(3000),
+    );
+    let base = d.prepare_md(&heavy);
+    let check = d.repo.run(&["validate", "demo", "--apply"]);
+    assert_eq!(check["verdict"], "warnings", "{check}");
+    let bytes = format!("{} bytes exceed budget 65536", heavy.len());
+    let plan = ".forge/sessions/demo/plan.md".to_string();
+    assert_eq!(budget_rows(&check), [(plan, bytes)]);
+    commit(&d.repo.root);
+    let digest = check["digest"].as_str().unwrap();
+    let mut args = vec![
+        "approve", "demo", "--by", "owner", "--base", &base, "--digest", digest,
+    ];
+    d.repo.fails(&args, "ack-warnings");
+    args.push("--ack-warnings");
+    // Approval re-checks the committed budget: a changed limit makes it stale.
+    let budget = d.repo.root.join(".forge/budget.toml");
+    fs::write(&budget, "plan_bytes = 0\n").unwrap();
+    commit(&d.repo.root);
+    d.repo.fails(&args, "stale");
+    fs::remove_file(&budget).unwrap();
+    commit(&d.repo.root);
+    d.repo.run(&args);
+}
+
+#[test]
+fn budget_counts_tasks_and_checks_and_reports_an_invalid_committed_file() {
+    let d = Driver::new("8", None);
+    d.prepare_md(PLAN);
+    let checks = "```bash\ntrue\n```\n\n```text\nskipped\n```\n\n```sh\ntrue\n```\n";
+    fs::write(d.repo.dir().join("checks.md"), checks).unwrap();
+    let budget = d.repo.root.join(".forge/budget.toml");
+    fs::write(&budget, "tasks = 2\nchecks_bytes = 10\nchecks = 1\n").unwrap();
+    commit(&d.repo.root);
+    let (plan, file) = (
+        ".forge/sessions/demo/plan.md",
+        ".forge/sessions/demo/checks.md",
+    );
+    let expected = [
+        (plan.to_string(), "6 tasks exceed budget 2".to_string()),
+        (
+            file.into(),
+            format!("{} bytes exceed budget 10", checks.len()),
+        ),
+        (file.into(), "2 executable blocks exceed budget 1".into()),
+    ];
+    assert_eq!(budget_rows(&d.repo.run(&["validate", "demo"])), expected);
+    fs::write(&budget, "tasks = 0\nchecks_bytes = 0\nchecks = 0\n").unwrap();
+    commit(&d.repo.root);
+    assert_eq!(d.repo.run(&["validate", "demo"])["verdict"], "ok");
+    fs::write(&budget, "plan = 1\n").unwrap();
+    commit(&d.repo.root);
+    // Only the committed budget counts; the working copy is ignored.
+    fs::write(&budget, "checks = 0\n").unwrap();
+    let check = d.repo.run(&["validate", "demo"]);
+    assert_eq!(check["verdict"], "warnings", "{check}");
+    let rows = budget_rows(&check);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, ".forge/budget.toml");
+    assert!(rows[0].1.starts_with("invalid budget:"), "{rows:?}");
+}
+
+#[test]
+fn combined_brief_replaces_research_for_small_work() {
+    let d = Driver::new("8", None);
+    let base = git(&d.repo.root, &["rev-parse", "HEAD"]);
+    let input = d.repo.root.with_file_name("input.md");
+    let src = input.to_str().unwrap();
+    let options = "# Brainstorm\n\n## Options\n\n### Option A: Small\n\n### Option B: Large\n";
+    fs::write(&input, options).unwrap();
+    d.repo
+        .run(&["brainstorm", "demo", "--file", src, "--apply"]);
+    commit(&d.repo.root);
+    fs::write(&input, PLAN).unwrap();
+    d.repo.fails(
+        &["plan", "demo", "--file", src],
+        "run research first or add",
+    );
+    // Replace brainstorm.md through the artifact API, as a harness would.
+    let update = |raw: &str, error: Option<&str>| {
+        let current = d.repo.run(&["artifact", "show", "demo", "brainstorm"]);
+        fs::write(&input, raw).unwrap();
+        let digest = current["digest"].as_str().unwrap();
+        let args = [
+            "artifact",
+            "update",
+            "demo",
+            "brainstorm",
+            "--file",
+            src,
+            "--digest",
+            digest,
+            "--apply",
+        ];
+        match error {
+            Some(needle) => d.repo.fails(&args, needle),
+            None => drop(d.repo.run(&args)),
+        }
+    };
+    let brief = format!(
+        "{options}\n## Chosen direction\n\nA as selected by the owner.\n\n## Code map\n\n- `base` — entry point.\n"
+    );
+    update(&brief, None);
+    commit(&d.repo.root);
+    fs::write(&input, PLAN).unwrap();
+    d.repo.run(&["plan", "demo", "--file", src, "--apply"]);
+    commit(&d.repo.root);
+    // Once planned, the combined brief must keep its direction and code map.
+    update(options, Some("chosen direction"));
+    let check = d.repo.run(&["validate", "demo", "--apply"]);
+    assert_eq!(
+        (&check["verdict"], &check["phase"]),
+        (&json!("ok"), &json!("validated")),
+        "{check}"
+    );
+    commit(&d.repo.root);
+    let digest = check["digest"].as_str().unwrap();
+    d.repo.run(&[
+        "approve", "demo", "--by", "owner", "--base", &base, "--digest", digest,
+    ]);
+    commit(&d.repo.root);
+    let req = &d.run()["requests"][0];
+    assert_eq!(req["request"], "implement", "{req}");
+    assert_eq!(req["research"], ".forge/sessions/demo/brainstorm.md");
+}
+
 #[test]
 fn invalid_plans_get_persisted_findings_and_never_grant_a_claim() {
     let d = Driver::new("8", None);

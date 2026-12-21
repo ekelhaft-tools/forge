@@ -1,4 +1,4 @@
-use super::{Contract, Documents, hash, now, preparation, read, write};
+use super::{Contract, Documents, briefed, budget::Budget, combined, hash, now, read, write};
 use crate::{
     Result, context,
     events::State,
@@ -139,7 +139,7 @@ impl Finding {
 
 fn inspect(repo: &Repo, head: &str, id: &str, docs: &Documents) -> Result<Vec<Finding>> {
     let mut findings = vec![];
-    if let Err(e) = preparation(&docs.brainstorm, Some(&docs.research)) {
+    if let Err(e) = briefed(&docs.brainstorm, docs.research.as_deref()) {
         findings.push(Finding::error("preparation", e));
     }
     let old = match legacy::parse(&docs.plan) {
@@ -218,6 +218,22 @@ fn inspect(repo: &Repo, head: &str, id: &str, docs: &Documents) -> Result<Vec<Fi
                 });
             }
         }
+    }
+    // Advisory weight limits: warnings only, so approval needs --ack-warnings.
+    let warn = |file: String, message: String| Finding {
+        severity: "warning",
+        code: "budget",
+        task: String::new(),
+        file,
+        message,
+    };
+    let (budget, invalid) = Budget::load(&mut Blobs::open(&repo.root)?, head)?;
+    if let Some(message) = invalid {
+        findings.push(warn(super::budget::FILE.into(), message));
+    }
+    let prefix = session::prefix(id);
+    for (file, message) in budget.exceeded(&docs.plan, old.tasks.len(), docs.checks.as_deref()) {
+        findings.push(warn(format!("{prefix}/{file}"), message));
     }
     Ok(findings)
 }
@@ -438,7 +454,8 @@ pub fn validate(
         }
     } else if let Some(v) = &docs.validation {
         super::verdict_phase(v)
-    } else if !docs.research.is_empty() {
+    } else if docs.research.as_deref().is_some_and(|r| !r.is_empty()) || combined(&docs.brainstorm)
+    {
         "planned"
     } else {
         "legacy"

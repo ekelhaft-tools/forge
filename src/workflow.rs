@@ -2,6 +2,7 @@
 //! projection; only the dispatcher may advance a status in the original text.
 pub mod artifacts;
 mod audit;
+mod budget;
 mod records;
 mod validation;
 pub use audit::{diff, dispatcher_delta, metadata, pinned_attachment};
@@ -105,6 +106,24 @@ fn preparation(brainstorm: &str, research: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// For small work `brainstorm.md` may carry the chosen direction and code map
+/// itself, so `research.md` becomes optional (combined brief).
+fn combined(brainstorm: &str) -> bool {
+    section(brainstorm, "Chosen direction").is_some() && section(brainstorm, "Code map").is_some()
+}
+
+/// Ready to plan: `research.md` holds the direction and code map, or, when it
+/// is absent, `brainstorm.md` does.
+fn briefed(brainstorm: &str, research: Option<&str>) -> Result<()> {
+    preparation(brainstorm, research)?;
+    if research.is_none() && !combined(brainstorm) {
+        return Err(
+            "run research first or add the chosen direction and a code map to brainstorm.md".into(),
+        );
+    }
+    Ok(())
+}
+
 pub fn artifact(path: &Path, input: Artifact, file: &str, json: bool) -> Result<()> {
     let repo = Repo::open(path)?;
     let id = &input.session;
@@ -171,8 +190,7 @@ pub fn artifact(path: &Path, input: Artifact, file: &str, json: bool) -> Result<
             }
             preparation(&brainstorm, Some(&raw))?;
         } else {
-            let research = read(&dir, "research.md")?.ok_or("run research first")?;
-            preparation(&brainstorm, Some(&research))?;
+            briefed(&brainstorm, read(&dir, "research.md")?.as_deref())?;
             legacy::parse(&raw)?;
         }
     }
@@ -197,11 +215,14 @@ pub fn artifact(path: &Path, input: Artifact, file: &str, json: bool) -> Result<
 struct Documents {
     parent: Option<String>,
     brainstorm: String,
-    research: String,
+    /// Absent for a combined brief.
+    research: Option<String>,
     plan: String,
     validation: Option<String>,
     status: Option<String>,
     aborted: bool,
+    /// Supplementary `checks.md`, pinned as an attachment and budgeted.
+    checks: Option<String>,
 }
 
 impl Documents {
@@ -212,11 +233,12 @@ impl Documents {
         Ok(Self {
             parent: get("parent.json")?,
             brainstorm: get("brainstorm.md")?.unwrap_or_default(),
-            research: get("research.md")?.unwrap_or_default(),
+            research: get("research.md")?,
             plan: get("plan.md")?.ok_or("missing plan.md")?,
             validation: get("validation.md")?,
             status: get("status.md")?,
             aborted: get("aborted.md")?.is_some(),
+            checks: get("checks.md")?,
         })
     }
 
@@ -231,7 +253,8 @@ impl Documents {
                 id,
                 self.parent,
                 self.brainstorm,
-                self.research,
+                // An absent file hashes as before: the empty string.
+                self.research.as_deref().unwrap_or_default(),
                 pending
             ])
             .to_string(),

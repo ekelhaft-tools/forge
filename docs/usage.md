@@ -200,13 +200,32 @@ BASE=$(git rev-parse HEAD)
 ```
 
 `brainstorm.md` needs `## Options`. `research.md` records `## Chosen direction`
-and `## Code map`. See the [workflow skill](../adapters/forge-workflow.md) for
-the task and batch schema. `validate` reports findings even on invalid plans:
+and `## Code map`. For small work `brainstorm.md` may carry both sections
+itself once the human has chosen; `research.md` is then optional and
+implement packets point to `brainstorm.md`. See the
+[workflow skill](../adapters/forge-workflow.md) for the task and batch schema.
+`validate` reports findings even on invalid plans:
 inspect `verdict`, not just the exit code. Only `--apply` records the report.
 Replacing it requires the previous `--replace VALIDATION_DIGEST`. Approval
 pins the exact inputs and report, including plan SHA-256. Errors stop work.
 Use `--ack-warnings` only after human acknowledgment, `--gate-receipt REF`
 for reviewed entry prerequisites and `--single-branch` for Mode B.
+
+`validate` also weighs each session against the repository budget in a
+committed `.forge/budget.toml`. Without the file these defaults apply:
+
+```toml
+plan_bytes = 65536    # size of plan.md
+checks_bytes = 32768  # size of checks.md
+tasks = 15            # tasks in plan.md
+checks = 20           # executable fences in checks.md
+```
+
+`0` disables a limit. Every excess is a `budget` warning, so approval needs
+`--ack-warnings`; an invalid file yields one warning and the defaults. Only
+the file committed at the dispatcher head counts, and no plan task can own
+it. Prefer smaller plans or delegated child sessions to acknowledging a
+heavy plan. Records above 2 MiB stay rejected regardless of the budget.
 
 The dispatcher updates `status.md` and only the task status fields in
 `plan.md`. `diff demo` audits the cumulative changes against the recorded

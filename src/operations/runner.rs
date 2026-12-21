@@ -411,7 +411,17 @@ impl Pass {
             if state.workflow.is_some() {
                 let dir = session::prefix(&state.session);
                 context["plan"] = json!(format!("{dir}/plan.md"));
-                context["research"] = json!(format!("{dir}/research.md"));
+                // A combined brief keeps the code map in brainstorm.md.
+                let research = format!("{dir}/research.md");
+                let brief = if git::Blobs::open(&view.repo.root)?
+                    .read(&view.head, &research, git::PLAN_LIMIT)?
+                    .is_some()
+                {
+                    research
+                } else {
+                    format!("{dir}/brainstorm.md")
+                };
+                context["research"] = json!(brief);
                 context["mode"] = json!(
                     if state.workflow.as_ref().is_some_and(|w| w.single_branch) {
                         "B"
@@ -556,7 +566,11 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
             } else if blobs
                 .read(head, &format!("{path}/research.md"), git::PLAN_LIMIT)?
                 .is_some()
+                || blobs
+                    .read(head, &format!("{path}/brainstorm.md"), git::PLAN_LIMIT)?
+                    .is_some()
             {
+                // A combined brief has no research.md; legacy plans lack both.
                 "planned"
             } else {
                 "legacy"
