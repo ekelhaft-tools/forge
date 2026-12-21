@@ -170,6 +170,7 @@ fn project(blobs: &mut Blobs, report: &mut Report, opts: &Options) -> Result<()>
         review: None,
         supersedes: vec![source.clone()],
         gates: vec![],
+        constitution: BTreeMap::new(),
         parent: None,
         criteria: vec![],
         batches,

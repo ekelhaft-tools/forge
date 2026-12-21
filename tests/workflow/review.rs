@@ -1,6 +1,6 @@
 use super::{Driver, Value, commit, fs, git};
 
-const MD: &str = r#"# Plan — review
+pub(super) const MD: &str = r#"# Plan — review
 
 ## Summary
 
@@ -27,7 +27,7 @@ Tests included: cover the change with a fresh run.
 | B1 | T1 | sequential | only |
 "#;
 
-const TOML: &str = r#"version = 1
+pub(super) const TOML: &str = r#"version = 1
 title = "Document software"
 [[task]]
 id = "T1"
@@ -41,7 +41,7 @@ effort = "mechanical"
 
 impl Driver {
     /// Commit brainstorm and research; return the original base.
-    fn research_md(&self) -> String {
+    pub(super) fn research_md(&self) -> String {
         let base = git(&self.repo.root, &["rev-parse", "HEAD"]);
         for (phase, raw) in [
             (
@@ -58,7 +58,7 @@ impl Driver {
         base
     }
 
-    fn write_md(&self, phase: &str, raw: &str) {
+    pub(super) fn write_md(&self, phase: &str, raw: &str) {
         let input = self.repo.root.with_file_name("input.md");
         fs::write(&input, raw).unwrap();
         self.repo
@@ -67,14 +67,14 @@ impl Driver {
     }
 
     /// Commit brainstorm, research and plan; return the original base.
-    fn draft_md(&self, plan: &str) -> String {
+    pub(super) fn draft_md(&self, plan: &str) -> String {
         let base = self.research_md();
         self.write_md("plan", plan);
         base
     }
 
     /// Validate, commit and approve a Markdown plan; return the first run.
-    fn approve_md(&self, plan: &str) -> Value {
+    pub(super) fn approve_md(&self, plan: &str) -> Value {
         let base = self.draft_md(plan);
         let check = self.repo.run(&["validate", "demo", "--apply"]);
         assert_eq!(check["verdict"], "ok", "{check}");

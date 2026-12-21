@@ -1,6 +1,8 @@
 use super::{Contract, Documents, briefed, budget::Budget, hash, now, planned, read, write};
 use crate::{
-    Result, context,
+    Result,
+    constitution::{self, Constitution},
+    context,
     events::State,
     git::{Blobs, PLAN_LIMIT, Repo},
     legacy,
@@ -53,6 +55,11 @@ fn project(id: &str, raw: &str, parent: Option<&str>) -> Result<Plan> {
         supersedes: vec![],
         criteria: vec![],
         gates: vec![],
+        // A malformed section is a validation finding; approval needs none.
+        constitution: constitution::section(raw)
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
         parent: parent
             .map(serde_json::from_str)
             .transpose()
@@ -139,6 +146,40 @@ impl Finding {
     }
 }
 
+/// SHA-256 of the constitution at the dispatcher revision, when there is one.
+fn charter(repo: &Repo, head: &str) -> Result<Option<String>> {
+    Ok(Constitution::at(repo, head)?.map(|c| c.sha256))
+}
+
+/// Check the plan's `## Constitution check` against the committed file.
+fn constitution_findings(
+    repo: &Repo,
+    head: &str,
+    id: &str,
+    plan: &str,
+    owned: Vec<String>,
+) -> Vec<Finding> {
+    let file = format!("{}/plan.md", session::prefix(id));
+    let finding = |error: bool, file: String, message: String| Finding {
+        severity: if error { "error" } else { "warning" },
+        code: "constitution",
+        task: String::new(),
+        file,
+        message,
+    };
+    let found = match Constitution::at(repo, head) {
+        Ok(found) => found,
+        Err(e) => return vec![finding(true, constitution::FILE.into(), e)],
+    };
+    match constitution::section(plan) {
+        Err(e) => vec![finding(true, file, e)],
+        Ok(answers) => constitution::review(found.as_ref(), answers.as_ref(), &owned)
+            .into_iter()
+            .map(|issue| finding(issue.error, file.clone(), issue.message))
+            .collect(),
+    }
+}
+
 /// The repository default at the dispatcher revision combined with the plan.
 fn policy(repo: &Repo, head: &str, plan: &str) -> Result<Option<Policy>> {
     let config = Config::at(repo, head)?;
@@ -164,6 +205,8 @@ fn inspect(repo: &Repo, head: &str, id: &str, docs: &Documents) -> Result<Vec<Fi
     if let Err(e) = super::records::statuses(&docs.plan, &old, |_| "pending") {
         findings.push(Finding::error("status", e));
     }
+    let owned = old.tasks.iter().flat_map(|t| t.owns.clone()).collect();
+    findings.extend(constitution_findings(repo, head, id, &docs.plan, owned));
     for batch in &old.order {
         if batch.strategy != Strategy::Parallel {
             continue;
@@ -269,6 +312,7 @@ fn render(
     rows: &[Finding],
     attachments: &BTreeMap<String, String>,
     review: Option<&Policy>,
+    charter: Option<&str>,
 ) -> (String, &'static str) {
     let errors = rows.iter().filter(|r| r.severity == "error").count();
     let warnings = rows.len() - errors;
@@ -290,6 +334,9 @@ fn render(
     }
     if let Some(review) = review {
         out.push_str(&format!("Review policy: {}\n\n", json!(review)));
+    }
+    if let Some(sha) = charter {
+        out.push_str(&format!("Constitution SHA-256: `{sha}`\n\n"));
     }
     out.push_str(
         "| Severity | Code | Task ID | File | Message |\n| --- | --- | --- | --- | --- |\n",
@@ -319,7 +366,16 @@ pub(super) fn check_paths(repo: &Repo, head: &str, id: &str, docs: &Documents) -
     let findings = inspect(repo, head, id, docs)?;
     let attachments = super::artifacts::attachments(repo, id, Some(head))?;
     let review = policy(repo, head, &docs.plan).ok().flatten();
-    let (rendered, verdict) = render(id, docs, stamp, &findings, &attachments, review.as_ref());
+    let charter = charter(repo, head).ok().flatten();
+    let (rendered, verdict) = render(
+        id,
+        docs,
+        stamp,
+        &findings,
+        &attachments,
+        review.as_ref(),
+        charter.as_deref(),
+    );
     if saved != rendered || verdict == "errors" {
         return Err("stale or failed validation; revalidate before approval".into());
     }
@@ -368,18 +424,28 @@ fn pinned_policy(report: &str) -> Result<Option<Policy>> {
         .transpose()
 }
 
+fn pinned_charter(report: &str) -> Option<&str> {
+    report.lines().find_map(|s| {
+        s.strip_prefix("Constitution SHA-256: `")
+            .and_then(|s| s.strip_suffix('`'))
+    })
+}
+
 fn stale(
     report: &str,
     id: &str,
     docs: &Documents,
     attachments: &BTreeMap<String, String>,
     review: &Result<Option<Policy>>,
+    charter: &Result<Option<String>>,
 ) -> bool {
     let inputs = format!("Inputs: `{}`", docs.fingerprint(id, &docs.plan));
     let changed = match (review, pinned_policy(report)) {
         (Ok(current), Ok(saved)) => *current != saved,
         _ => true,
-    };
+    } || charter
+        .as_ref()
+        .map_or(true, |current| current.as_deref() != pinned_charter(report));
     report.starts_with(MARKER)
         && (!report.lines().any(|line| line == inputs)
             || pinned(report).as_ref() != Ok(attachments)
@@ -391,7 +457,8 @@ pub fn committed_phase(repo: &Repo, id: &str, rev: &str, report: &str) -> Result
         let docs = Documents::committed(&mut Blobs::open(&repo.root)?, id, rev)?;
         let attachments = super::artifacts::attachments(repo, id, Some(rev))?;
         let review = policy(repo, rev, &docs.plan);
-        if stale(report, id, &docs, &attachments, &review) {
+        let charter = charter(repo, rev);
+        if stale(report, id, &docs, &attachments, &review, &charter) {
             return Ok("stale");
         }
     }
@@ -491,6 +558,7 @@ pub fn validate(
     let findings = inspect(&repo, &head, id, &docs)?;
     let attachments = super::artifacts::attachments(&repo, id, (!local).then_some(head.as_str()))?;
     let review = policy(&repo, &head, &docs.plan);
+    let charter = charter(&repo, &head);
     let (report, verdict) = render(
         id,
         &docs,
@@ -498,6 +566,7 @@ pub fn validate(
         &findings,
         &attachments,
         review.as_ref().ok().and_then(Option::as_ref),
+        charter.as_ref().ok().and_then(Option::as_deref),
     );
     let previous = docs.validation.as_deref().map(hash);
     if apply {
@@ -521,7 +590,7 @@ pub fn validate(
     } else {
         docs.validation.as_deref()
     };
-    let stale = saved.is_some_and(|s| stale(s, id, &docs, &attachments, &review));
+    let stale = saved.is_some_and(|s| stale(s, id, &docs, &attachments, &review, &charter));
     let digest = saved
         .filter(|_| !stale)
         .map(|s| digest(id, &docs, &docs.plan, s));
@@ -566,6 +635,9 @@ pub fn validate(
         "entry_gate":gate,"tasks":tasks,"batches":batches,"critical_path":critical_path});
     if let Ok(Some(review)) = review {
         summary["review"] = json!(review);
+    }
+    if let Ok(Some(sha)) = charter {
+        summary["constitution"] = json!({"file":constitution::FILE,"sha256":sha});
     }
     session::emit(json, summary, text);
     Ok(())

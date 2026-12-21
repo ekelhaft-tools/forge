@@ -4,6 +4,8 @@ use std::{fs, path::Path};
 
 #[path = "checks.rs"]
 mod checks;
+#[path = "constitution.rs"]
+mod constitution;
 #[path = "markdown.rs"]
 mod markdown;
 #[path = "review.rs"]

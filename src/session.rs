@@ -392,6 +392,26 @@ pub fn blockers(repo: &Repo, state: &State, base: &str) -> Vec<String> {
             Err(error) => out.push(error),
             _ => {}
         }
+        // Answers live in plan.toml under [constitution]; the approved plan
+        // digest covers exceptions, so only missing or invalid answers block.
+        match crate::constitution::Constitution::at(repo, base) {
+            Ok(found) => {
+                let owned: Vec<String> = state
+                    .plan
+                    .tasks
+                    .iter()
+                    .flat_map(|t| t.owns.clone())
+                    .collect();
+                let answers = Some(&state.plan.constitution);
+                out.extend(
+                    crate::constitution::review(found.as_ref(), answers, &owned)
+                        .into_iter()
+                        .filter(|issue| issue.error)
+                        .map(|issue| format!("{}: {}", crate::constitution::FILE, issue.message)),
+                );
+            }
+            Err(error) => out.push(error),
+        }
     }
     if state.workflow.is_none() && !matches!(state.phase(), "archived" | "complete" | "aborted") {
         match crate::workflow::requires_markdown(repo, base) {

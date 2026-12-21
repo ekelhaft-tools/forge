@@ -1014,6 +1014,9 @@ impl<'a> Snapshot<'a> {
             text.push_str(&format!("  {e}\n"));
         }
         let mut budget = 0;
+        // Inspection keeps working with a malformed file; packets say why
+        // the articles are missing, and validation reports the file.
+        let charter = crate::constitution::Constitution::at(self.repo, &self.head);
         for t in candidates.into_iter().take(limit) {
             let p = s.progress(&t.id)?;
             let (action, why) = if control.is_some() {
@@ -1065,6 +1068,17 @@ impl<'a> Snapshot<'a> {
             if let Some((_, batch)) = s.plan.batch(&t.id) {
                 row["batch"] = json!(batch.id);
                 row["strategy"] = json!(batch.strategy);
+            }
+            if inferred.is_some() {
+                match &charter {
+                    Ok(Some(c)) => {
+                        if let Some(articles) = crate::constitution::packet(c, &s.plan, &t.owns) {
+                            row["constitution"] = articles;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => row["constitution_error"] = json!(e),
+                }
             }
             if let Some(child) = &p.child {
                 row["child"] = json!(child);

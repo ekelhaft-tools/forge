@@ -52,6 +52,9 @@ present. Otherwise use the following Markdown structure directly.
    Batch / Tasks / Strategy / Notes table. Each task occurs once. Dependencies
    must be in earlier batches. Use `parallel` only for independent files;
    use `sequential` to serialize in row order. Record exclusions explicitly.
+   If `forge constitution` lists articles, add `## Constitution check` with
+   one `- ID: complies|not applicable|exception — reason` line for each
+   article covering the plan's files. Exceptions need human acknowledgment.
 4. Preview each artifact with `forge brainstorm|research|plan SESSION --file FILE`
    and add `--apply` only when authorized. Follow the returned dispatcher
    path. Commit the artifacts. `forge validate SESSION --apply --json`
@@ -106,7 +109,9 @@ nonzero exit. Never substitute a partial run for the required evidence.
 
 For a new native session preview `forge session add SESSION --json`, then
 use `--apply` if authorized. Work in the returned `dispatcher`. Edit the
-draft there and run `forge validate SESSION --json`. Resolve blockers and
+draft there and run `forge validate SESSION --json`. Answer constitution
+articles under `[constitution]` as `ID = "complies — reason"`, `not applicable`
+or `exception`. Resolve blockers and
 obtain acknowledgment of warnings. `forge plan SESSION` publishes and
 freezes the plan. Only with explicit approval of that exact digest use
 `forge approve SESSION --by APPROVER --digest DIGEST`. Commit the session
@@ -124,8 +129,9 @@ and send one JSON object via `--reply -` on stdin. Include the current
 task replies is also valid. Send an authorized split individually.
 
 - `implement`: give each implementer the packet's session, task, objective,
-  brief, acceptance criteria, checks and absolute checkout. Use the harness's
-  implementer role where available; otherwise perform that bounded role.
+  brief, acceptance criteria, checks, `constitution` articles and absolute
+  checkout. Use the harness's implementer role where available; otherwise
+  perform that bounded role.
   Edit only `owns` in `worktree`, leave changes uncommitted,
   return `result: implemented`, with `family` if known. For untouched
   TOML work a recursive split uses `result: split`, a fresh `child` ID and
@@ -138,6 +144,8 @@ task replies is also valid. Send an authorized split individually.
   `result: reviewed`, `by`, `decision: approve|changes`, `note` and
   `family` if known. Under `review_policy: cross-family` choose a reviewer
   whose model `family` differs from the packet's, or a human, and report it.
+  Check the patch against the packet's `constitution` articles and answers;
+  request changes that name the article ID.
 - `handoff`: prepare a reviewable PR or draft against the default branch
   under repository policy. Return `result: handoff`, `by` and the actual
   `pr` URL, or `bypass` with the user's explicit reason. Never invent a PR.

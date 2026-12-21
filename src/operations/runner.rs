@@ -455,6 +455,12 @@ impl Pass {
         if state.cross_family() {
             context["review_policy"] = json!("cross-family");
         }
+        // Articles that cover the task's paths, with the plan's answer.
+        if let Some(articles) = crate::constitution::Constitution::at(view.repo, &view.head)?
+            .and_then(|c| crate::constitution::packet(&c, &state.plan, &task.owns))
+        {
+            context["constitution"] = articles;
+        }
         if let Some((_, batch)) = state.plan.batch(&task.id) {
             context["batch"] = json!(batch.id);
             context["strategy"] = json!(batch.strategy);

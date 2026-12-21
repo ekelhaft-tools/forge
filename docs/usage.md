@@ -741,6 +741,71 @@ Task packets add `effort` when the plan sets it and `review_policy:
 `family` when it is known. Reviewer rows from `forge handoff` and
 `forge next --json` carry the same `review_policy` and `family`.
 
+### Project constitution
+
+A committed `.forge/constitution.md` lists principles that every plan
+answers before approval. Each article is a `## ID: Title` section with an
+identifier such as `C1`. An optional `- **Applies to**:` line limits an
+article to path prefixes; without it the article covers every plan.
+
+````markdown
+# Constitution
+
+## C1: Tests ship with code
+
+Every change adds or updates a test.
+
+## C2: The manual stays current
+
+- **Applies to**: `docs/`, `README.md`
+
+User-visible changes update the manual.
+````
+
+`constitution` shows the articles committed at HEAD with the file's
+SHA-256 and fails on a malformed file. The file holds at most 32 KiB.
+
+A Markdown plan answers in a `## Constitution check` section, one line for
+each article that covers a path some task owns:
+
+```markdown
+## Constitution check
+
+- C1: complies — T2 adds the regression test
+- C2: not applicable — no user-visible change
+```
+
+An answer is `complies`, `not applicable` or `exception`, then ` — ` and a
+reason; only `complies` may leave the reason out. `validate` reports with
+code `constitution`: a missing section or answer, an unknown article and a
+malformed file are errors; an exception is a warning, so approval needs
+`--ack-warnings`. A section without a committed constitution is a warning.
+FORGE never judges whether the work follows an article: the answers and
+the human approval do.
+
+`validate` pins the file as a `Constitution SHA-256:` line in
+`validation.md` and reports it as `constitution` in JSON. A file added,
+changed or removed after validation makes the report stale, and approval
+is refused. Commit the file on the base before the session starts.
+
+A native plan answers under `[constitution]` in `plan.toml`:
+
+```toml
+[constitution]
+C1 = "complies — T2 adds the regression test"
+C2 = "exception — the manual moves in the next release"
+```
+
+Publication is blocked while an article that covers the plan lacks a valid
+answer. The approved plan digest covers exceptions. Like the review
+mapping, a native plan reads the file at the dispatcher revision.
+
+Implement and review packets from `execute`, and implementer and reviewer
+rows from `next` and `handoff`, carry the articles that cover the task's
+owned paths as `constitution`: `id`, `title`, `text`, `applies` when the
+article has a scope, and the plan's `answer`. When a row cannot read the file it carries
+`constitution_error` instead; `execute` stops.
+
 ### Cross-family review
 
 The rule requires that the approving reviewer of a task reports a different

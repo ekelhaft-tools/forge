@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod constitution;
 mod context;
 mod draft;
 mod events;
@@ -151,6 +152,8 @@ enum Command {
     Install(install::Options),
     /// Enumerate committed local session refs, or inspect a named session.
     Status { session: Option<String> },
+    /// Show the articles of .forge/constitution.md committed at HEAD. Read-only.
+    Constitution,
     /// Forecast overlapping owned paths of open sessions and waiting work, and
     /// probe branches not yet integrated. Read-only.
     Overlaps {
@@ -406,6 +409,7 @@ fn main() -> std::process::ExitCode {
             task,
             into,
         } => context::overlaps(dir, session, task, into, cli.json),
+        Command::Constitution => constitution::show(dir, cli.json),
         Command::Inbox { repos, only } => inbox::run(dir, &repos, only, cli.json),
         Command::Worktrees => {
             git::Repo::open(dir).and_then(|repo| context::worktrees(&repo, cli.json))

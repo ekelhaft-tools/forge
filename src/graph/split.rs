@@ -219,6 +219,7 @@ fn prepare(
         review: state.plan.review,
         supersedes: vec![],
         gates: vec![],
+        constitution: Default::default(),
         criteria: task.criteria.clone(),
         batches: vec![],
         migration: None,

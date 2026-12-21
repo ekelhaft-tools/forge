@@ -26,6 +26,7 @@ files, forget what was agreed and leave you a pile of branches to untangle.
 | You hunt through repositories for what needs you. | `forge inbox` lists every plan to approve, warning to acknowledge and pull request to open. |
 | Context is lost between sessions, models and people. | Any agent picks up a task from a compact brief in Git. |
 | Nobody knows which plan was approved. | Approval pins one plan digest on one base commit. |
+| Each agent follows its own rules file, and no plan is checked against the project's principles. | A committed constitution lists them; every plan answers each article before approval, and packets carry the articles to implementers and reviewers. |
 | "Done" means the agent said so. | A task counts once its checks ran on the submitted revision and another reviewer approved it, from another model family if you ask for it. |
 | A crash loses the run. | Every decision is a commit. Run the same command again to resume. |
 | One more platform to host and trust. | One local binary. No account, no daemon, no telemetry. |

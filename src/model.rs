@@ -18,6 +18,9 @@ pub struct Plan {
     pub criteria: Vec<String>,
     #[serde(default, rename = "gate", skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<Gate>,
+    /// Answers to `.forge/constitution.md`, by article ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub constitution: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
