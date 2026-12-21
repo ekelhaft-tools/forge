@@ -275,7 +275,9 @@ fn land(into: &str, state: Result<State>, bases: &[String], s: &Summary, found: 
     };
     match state {
         State::Conflict { files } => {
-            let first = files.first().map_or("", String::as_str);
+            let first = files
+                .first()
+                .map_or(String::new(), |path| integration::printable(path));
             let reason = format!(
                 "finished; {on}conflicts with {into} in {}: {first}",
                 count(files.len(), "file", "files")

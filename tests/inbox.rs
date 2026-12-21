@@ -722,6 +722,29 @@ fn stacked_branches_name_the_sessions_they_build_on() {
     );
 }
 
+#[test]
+fn conflicting_paths_cannot_write_terminal_sequences() {
+    let env = Env::new();
+    let repo = env.repo("app");
+    let evil = "red\u{1b}[31m.txt";
+    legacy(&repo, "evil", &["done"], &[(evil, "branch\n")]);
+    fs::write(repo.join(evil), "main\n").unwrap();
+    commit(&repo, "main adds the same file");
+
+    let overlaps = env.run(&repo, &["overlaps"]);
+    assert_eq!(
+        overlaps["integration"]["branches"][0]["files"],
+        serde_json::json!([evil])
+    );
+    let out = env.forge(&repo, &["overlaps"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("red\\u{1b}[31m.txt"), "{text}");
+    let out = env.forge(&repo, &["inbox", "--only"]);
+    let inbox = String::from_utf8(out.stdout).unwrap();
+    assert!(inbox.contains("in 1 file: red\\u{1b}[31m.txt"), "{inbox}");
+    assert!(!text.contains('\u{1b}') && !inbox.contains('\u{1b}'));
+}
+
 fn objects_untimed(snapshot: String) -> String {
     snapshot
         .lines()

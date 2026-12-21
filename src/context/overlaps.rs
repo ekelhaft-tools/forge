@@ -281,7 +281,12 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// At most three paths, then how many more.
 fn paths(files: &[String]) -> String {
-    let mut shown = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    let mut shown = files
+        .iter()
+        .take(3)
+        .map(|path| integration::printable(path))
+        .collect::<Vec<_>>()
+        .join(", ");
     if files.len() > 3 {
         shown.push_str(&format!(" (+{} more)", files.len() - 3));
     }

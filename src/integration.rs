@@ -41,6 +41,21 @@ pub(crate) fn finished(s: &Summary) -> bool {
         || (s.counts.get("done").is_some_and(|n| *n > 0) && open_tasks(s) == 0)
 }
 
+/// A Git path for text output: control and bidirectional formatting
+/// characters, which Git allows in file names, are escaped so a branch cannot
+/// write terminal sequences. JSON output keeps paths as they are.
+pub(crate) fn printable(path: &str) -> String {
+    path.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 /// Where a session branch stands against the integration target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -431,6 +446,15 @@ mod tests {
             counts: counts.iter().map(|(k, n)| ((*k).into(), *n)).collect(),
             notes: vec![],
         }
+    }
+
+    #[test]
+    fn printable_escapes_terminal_sequences() {
+        assert_eq!(printable("src/a b.rs"), "src/a b.rs");
+        assert_eq!(printable("ümlaut/ß.md"), "ümlaut/ß.md");
+        assert_eq!(printable("x\u{1b}]0;t\u{7}"), "x\\u{1b}]0;t\\u{7}");
+        assert_eq!(printable("a\nb\tc"), "a\\nb\\tc");
+        assert_eq!(printable("a\u{202e}b"), "a\\u{202e}b");
     }
 
     #[test]
