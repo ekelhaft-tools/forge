@@ -73,7 +73,7 @@ def rehearse(old, new, guide):
         check = call(new, "install", "--check")
         assert check["status"] == "ready" and check["migration"] is None
         assert {a["harness"] for a in check["adapters"]} == set(harnesses)
-        assert len(check["adapters"]) == 48
+        assert len(check["adapters"]) == 50
         assert {Path(a["path"]) for a in check["adapters"]} == after.keys() - {extension}
         assert after[extension] == before[extension]
         assert not list((repo / ".github/prompts").glob("forge-*.prompt.md"))
@@ -87,7 +87,7 @@ def rehearse(old, new, guide):
         assert "forge context SESSION --task TASK --json" in merged
         assert call(new, "install")["adapters"] == check["adapters"] and after == snapshot()
         print(f'{upgrade["installed"]} -> {upgrade["version"]}: {len(choices)} migrations, '
-              '48 adapters, Copilot skills, custom metadata, local rules, extension and repeat install OK')
+              '50 adapters, Copilot skills, custom metadata, local rules, extension and repeat install OK')
 
 
 if __name__ == "__main__":

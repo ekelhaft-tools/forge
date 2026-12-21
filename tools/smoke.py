@@ -127,7 +127,7 @@ def smoke(binary, guide):
         assert not (repo / "README.md").exists()
         args = ("install", "--all", "--tickets", "--global")
         preview = forge(*args, "--dry-run")["adapters"]
-        assert len(preview) == 104 and all(not Path(row["path"]).exists() for row in preview)
+        assert len(preview) == 106 and all(not Path(row["path"]).exists() for row in preview)
         forge(*args)
         assert all(row["state"] == "current" for row in forge(*args, "--check")["adapters"])
         for name, usage in (("context", "forge context SESSION --task TASK --json"),
