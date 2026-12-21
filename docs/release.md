@@ -113,12 +113,18 @@ for preview.
    comparison.
 4. Create a GitHub release for the tag so the version shows on the repository
    page. Use the first entry of the generated `changes.txt` as the notes and
-   attach no binaries; downloads stay on the site.
+   attach no binaries; downloads stay on the site. The `awk` below joins the
+   wrapped lines of each paragraph and list item, so GitHub does not render
+   the hard line breaks.
 
 ```sh
-awk 'NR > 4 && /^[0-9]+\.[0-9]+\.[0-9]+ — /{exit} NR > 4' target/site/changes.txt \
-  > target/notes.md
-printf '\nDownloads, checksums and the install guide: https://forge.ekelhaft.tools/\n' \
+awk 'NR > 4 && /^(FORGE )?[0-9]+\.[0-9]+\.[0-9]+ — /{exit}
+  NR <= 5 {next}
+  !NF {if (p != "") print p "\n"; p = ""; next}
+  /^- / {p = p (p != "" ? "\n" : "") $0; next}
+  {sub(/^ +/, ""); p = p (p != "" ? " " : "") $0}
+  END {if (p != "") print p "\n"}' target/site/changes.txt > target/notes.md
+printf 'Downloads, checksums and the install guide: https://forge.ekelhaft.tools/\n' \
   >> target/notes.md
 gh release create "v$VERSION" --verify-tag --title "$(head -1 target/site/changes.txt)" \
   --notes-file target/notes.md
