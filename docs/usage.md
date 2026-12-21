@@ -1,5 +1,8 @@
 # FORGE manual
 
+New to FORGE? Start with the [field guide](https://forge.ekelhaft.tools/docs/).
+This manual is the complete reference.
+
 A local Rust CLI for handing work between people and agents in Git. One binary,
 one repository, no service. Git is the only runtime dependency. Build with
 Rust 1.95+ and Cargo:
@@ -78,10 +81,10 @@ plans need no ticket references, account or connector.
 | `opencode` | `.opencode` | `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`) | `/forge-execute SESSION` |
 | `claude` | `.claude` | `~/.claude` | `/forge-execute SESSION` |
 | `codex` | `.agents` | `~/.agents` | `$forge-execute SESSION` |
-| `cursor` | `.cursor` | `~/.cursor` | `forge-execute` skill |
+| `cursor` | `.cursor` | `~/.cursor` | `/forge-execute SESSION` |
 | `gemini` | `.gemini` | `~/.gemini` | `/forge-execute SESSION` |
 | `antigravity` (alias `agy`) | `.agents` | `~/.gemini/config` | `/forge-execute SESSION` |
-| `copilot` | `.github` | `~/.copilot` | `forge-execute` skill |
+| `copilot` | `.github` | `~/.copilot` | `/forge-execute SESSION` |
 | `kiro` | `.kiro` | `~/.kiro` | `/forge-execute SESSION` |
 
 Every harness gets `skills/forge-workflow/SKILL.md` and the same eleven

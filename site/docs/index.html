@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0a0b">
+  <title>Field guide · FORGE</title>
+  <meta name="description" content="How to install FORGE, plan with your coding agent, approve the plan and let parallel tasks run in their own Git worktrees.">
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/docs/docs.css">
+  <script defer src="/motion.js"></script>
+  <script defer src="/docs/docs.js"></script>
+</head>
+<body id="top" class="docs-page">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></symbol>
+  </svg>
+  <div class="progress" aria-hidden="true"></div>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="/"><img alt="" src="/mark.svg" width="31" height="30">FORGE</a>
+      <nav aria-label="Main"><a href="/#why">Why</a><a href="/docs/" aria-current="page">Docs</a><a href="/#workflow">Workflow</a><a href="/#analytics">Analytics</a><a href="/#downloads">Downloads</a></nav>
+      <a class="guide" href="/ai-install.txt">ai-install.txt <svg class="icon"><use href="#out"/></svg></a>
+    </div>
+  </header>
+
+  <div class="wrap docs">
+    <aside class="rail">
+      <nav aria-label="Field guide">
+        <p class="label">Field guide</p>
+        <ol>
+          <li><a href="#start"><span>00</span>Start here</a></li>
+          <li><a href="#install"><span>01</span>Install</a></li>
+          <li><a href="#session"><span>02</span>A session, end to end</a></li>
+          <li><a href="#entries"><span>03</span>Talk to your agent</a></li>
+          <li><a href="#plans"><span>04</span>Plans that validate</a></li>
+          <li><a href="#checks"><span>05</span>Checks next to the plan</a></li>
+          <li><a href="#oriented"><span>06</span>Stay oriented</a></li>
+          <li><a href="#upgrade"><span>07</span>Update and upgrade</a></li>
+          <li><a href="#help"><span>08</span>When something stalls</a></li>
+        </ol>
+        <a class="manual" href="https://github.com/ekelhaft-tools/forge/blob/main/docs/usage.md">Full CLI manual <svg class="icon"><use href="#out"/></svg></a>
+      </nav>
+    </aside>
+
+    <main class="guide-body">
+      <section class="doc-hero" aria-labelledby="headline">
+        <p class="label"><i></i> Field guide</p>
+        <h1 id="headline">Plan with your agent.<br><em>Merge through Git.</em></h1>
+        <p class="lead">Everything you need to run FORGE from your coding agent: install it, walk a session from first idea to pull request, and know where to look when work stalls.</p>
+        <div class="picker">
+          <p class="label" id="agent-label">Your agent</p>
+          <div class="agents" role="radiogroup" aria-labelledby="agent-label">
+            <button type="button" role="radio" aria-checked="false" data-pick="opencode"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 1h20v22H2zm5 5v12h10V6z"/><path d="M7 11h10v7H7z" opacity=".55"/></svg>OpenCode</button>
+            <button type="button" role="radio" aria-checked="true" data-pick="claude"><svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.7"><path d="m3 6 22 16M2 19 26 9M12 1l4 26M6 25 22 3M1 12l26 4M20 26 8 2M8 26l12-24"/></svg>Claude Code</button>
+            <button type="button" role="radio" aria-checked="false" data-pick="codex"><svg viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M6 5q7-6 14 0 7 8 1 16-8 7-16 0Q-1 13 6 5Z"/><path d="m8 9 4 4-4 4m5 0h5"/></svg>Codex</button>
+            <button type="button" role="radio" aria-checked="false" data-pick="cursor"><svg viewBox="0 0 26 26"><path d="M13 0 1 7l12 6 12-6zm0 14L1 8v11l12 7zm1 0v12l11-19z"/></svg>Cursor</button>
+            <button type="button" role="radio" aria-checked="false" data-pick="gemini"><svg viewBox="0 0 26 26"><path d="M13 0Q14 12 26 13 14 14 13 26 12 14 0 13 12 12 13 0"/></svg>Gemini CLI</button>
+            <button type="button" role="radio" aria-checked="false" data-pick="antigravity"><svg viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M13 20V3M6 10l7-7 7 7M4 24h18"/></svg>Antigravity</button>
+            <button type="button" role="radio" aria-checked="false" data-pick="copilot"><svg viewBox="0 0 28 26" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10V7q0-5 11-5t11 5v12q-11 9-22 0zm0 0q1 2 6 2t5-7q0 7 5 7t6-2M10 15v4m8-4v4M1 13v6m26-6v6"/></svg>Copilot</button>
+            <button type="button" role="radio" aria-checked="false" data-pick="kiro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20V11a9 9 0 1 1 18 0v9l-5-2-4 3-4-3zM9 10v4m6-4v4"/></svg>Kiro</button>
+          </div>
+          <p class="picked">Commands below are shown for <strong data-agent="name">Claude Code</strong>. In this project its files live in <code data-agent="dir">.claude/</code>.</p>
+        </div>
+      </section>
+
+      <section class="chapter" data-reveal id="start" aria-labelledby="start-title">
+        <p class="num" aria-hidden="true">00</p>
+        <p class="label">00 &nbsp; / &nbsp; Start here</p>
+        <h2 id="start-title">What FORGE does for you.</h2>
+        <p>FORGE is a local command-line tool that keeps parallel coding agents from stepping on each other. You plan with your agent and approve the plan. FORGE then gives each task its own Git worktree and an exact list of files it may change. Every decision is a commit, so a run can be inspected, paused and resumed at any point.</p>
+        <div class="cards">
+          <article><h3>Your agent does the work</h3><p>FORGE never runs a model. Your agent calls it, reads the JSON it returns and does what the next step asks.</p></article>
+          <article><h3>One worktree per task</h3><p>Parallel tasks get isolated checkouts under <code>~/.forge/worktrees</code>. Sequential work stays on the session branch.</p></article>
+          <article><h3>Exact file scope</h3><p>Each task names the files it owns. FORGE checks every submission against that list before it goes to review.</p></article>
+          <article><h3>Git is the database</h3><p>Plans, approvals and events live on <code>forge/&lt;id&gt;/session</code>. No service, no daemon, no telemetry.</p></article>
+        </div>
+      </section>
+
+      <section class="chapter" data-reveal id="install" aria-labelledby="install-title">
+        <p class="num" aria-hidden="true">01</p>
+        <p class="label">01 &nbsp; / &nbsp; Install</p>
+        <h2 id="install-title">Let your agent install it.</h2>
+        <p>Paste this prompt into your agent. It picks the binary for your system, checks its SHA-256 against this site and the signed Git tag, and shows every file before it writes one.</p>
+        <div class="code"><pre class="soft" data-copy>Help me install FORGE using https://forge.ekelhaft.tools/ai-install.txt. Check my OS, Git and coding agent, verify the download, and preview the adapter paths. Ask before changing user-wide settings or connecting a ticket system.</pre></div>
+        <h3>Or do it by hand</h3>
+        <p>Download the binary for your system from the <a href="/#downloads">downloads</a>, compare its SHA-256 with the site and the signed tag, save it as <code>forge</code> on your <code>PATH</code> and run these in your project:</p>
+        <div class="code"><pre data-copy><i># preview, install, then confirm</i>
+forge install <span data-agent="id">claude</span> --dry-run
+forge install <span data-agent="id">claude</span>
+forge install <span data-agent="id">claude</span> --check</pre></div>
+        <p>This writes the workflow skill and eleven entries to <code data-agent="dir">.claude/</code>. Add <code>--global</code> to install them for your user in <code data-agent="home">~/.claude/</code> instead. You need Git 2.38 or newer.</p>
+      </section>
+
+      <section class="chapter" data-reveal id="session" aria-labelledby="session-title">
+        <p class="num" aria-hidden="true">02</p>
+        <p class="label">02 &nbsp; / &nbsp; A session, end to end</p>
+        <h2 id="session-title">From idea to pull request.</h2>
+        <p>A session is one piece of work with its own branch, <code>forge/&lt;id&gt;/session</code>. Your agent drafts, FORGE records and checks, and you decide at the marked gates.</p>
+        <ol class="flow">
+          <li><div class="node"></div><div><h3>Brainstorm <code class="cmd" data-entry="brainstorm">/forge-brainstorm</code></h3><p>Your agent lays out materially different options with their costs and records them in <code>brainstorm.md</code>. No code yet.</p><p class="gate">You pick a direction.</p></div></li>
+          <li><div class="node"></div><div><h3>Research <code class="cmd" data-entry="research">/forge-research</code></h3><p>It reads the code for the chosen option and records the direction, a code map with paths and lines, and open questions in <code>research.md</code>.</p></div></li>
+          <li><div class="node"></div><div><h3>Plan <code class="cmd" data-entry="plan">/forge-plan</code></h3><p>Typed tasks with exact files, a test beside every implementation, and ordered batches in <code>plan.md</code>.</p></div></li>
+          <li><div class="node"></div><div><h3>Validate <code class="cmd" data-entry="validate">/forge-validate</code></h3><p>FORGE checks the plan and records <code>validation.md</code>. Errors stop the session.</p><p class="gate">You acknowledge any warnings.</p></div></li>
+          <li class="is-gate"><div class="node"></div><div><h3>Approve</h3><p>Approval pins the exact plan, its verdict and the base commit. Nothing runs before it.</p><div class="code"><pre data-copy>forge approve SESSION --base BASE --digest DIGEST --by YOU</pre></div><p class="gate">Only you approve.</p></div></li>
+          <li class="is-run"><div class="node"></div><div><h3>Execute <code class="cmd" data-entry="execute">/forge-execute</code></h3><p>FORGE hands out the next batch. Parallel tasks get their own worktrees, your agent edits only the owned files, and FORGE commits and submits them.</p>
+            <svg class="lanes" viewBox="0 0 520 120" role="img" aria-label="The session branch forks into two task worktrees, T1 and T2, which merge back after review.">
+              <path class="trunk" d="M8 60H512"/>
+              <path class="lane" d="M70 60C110 60 110 20 150 20H330C370 20 370 60 410 60"/>
+              <path class="lane" d="M70 60C110 60 110 100 150 100H350C390 100 390 60 430 60"/>
+              <circle class="dot" cx="70" cy="60" r="6"/><circle class="dot" cx="410" cy="60" r="6"/><circle class="dot" cx="430" cy="60" r="6"/>
+              <circle class="task" cx="200" cy="20" r="5"/><circle class="task" cx="270" cy="20" r="5"/><circle class="task" cx="220" cy="100" r="5"/><circle class="task" cx="300" cy="100" r="5"/>
+              <text x="160" y="12">T1 · src/playlist.rs</text><text x="160" y="118">T2 · tests/playlist.rs</text><text x="455" y="52">session</text>
+            </svg></div></li>
+          <li><div class="node"></div><div><h3>Verify and review</h3><p>Checks run against the submitted revision. A reviewer who is not the author approves the patch or sends it back.</p></div></li>
+          <li><div class="node"></div><div><h3>Integrate</h3><p>Reviewed revisions merge into the session branch, and the next batch starts from there.</p></div></li>
+          <li class="is-gate"><div class="node"></div><div><h3>Hand off</h3><p>Your agent opens a pull request against your default branch. FORGE records it and archives the session.</p><p class="gate">You merge.</p></div></li>
+        </ol>
+        <div class="tree">
+          <p class="label">On the session branch</p>
+<pre>.forge/sessions/&lt;id&gt;/
+├── brainstorm.md   <i>options you chose from</i>
+├── research.md     <i>direction and code map</i>
+├── plan.md         <i>tasks and batches</i>
+├── validation.md   <i>FORGE's verdict</i>
+├── checks.md       <i>optional, runnable checks</i>
+├── status.md       <i>progress, written by FORGE</i>
+└── events/         <i>one hashed record per decision</i></pre>
+        </div>
+      </section>
+
+      <section class="chapter" data-reveal id="entries" aria-labelledby="entries-title">
+        <p class="num" aria-hidden="true">03</p>
+        <p class="label">03 &nbsp; / &nbsp; Talk to your agent</p>
+        <h2 id="entries-title">Eleven entries, one workflow.</h2>
+        <p>Every agent gets the same entries, plus the <code>forge-workflow</code> skill your agent loads on its own. Type an entry with the session ID; <code class="cmd" data-entry="context">/forge-context</code> also takes a task ID.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Entry</th><th scope="col">What it does</th><th scope="col">Writes</th></tr></thead>
+            <tbody>
+              <tr><td><code class="cmd" data-entry="brainstorm">/forge-brainstorm</code></td><td>Explore a topic without writing code</td><td>brainstorm.md</td></tr>
+              <tr><td><code class="cmd" data-entry="research">/forge-research</code></td><td>Investigate the chosen direction</td><td>research.md</td></tr>
+              <tr><td><code class="cmd" data-entry="plan">/forge-plan</code></td><td>Plan typed tasks and ordered batches</td><td>plan.md</td></tr>
+              <tr><td><code class="cmd" data-entry="validate">/forge-validate</code></td><td>Check the plan and record the verdict</td><td>validation.md</td></tr>
+              <tr class="user-only"><td><code class="cmd" data-entry="execute">/forge-execute</code></td><td>Run an approved session up to the next decision</td><td>Commits, worktrees, merges</td></tr>
+              <tr><td><code class="cmd" data-entry="context">/forge-context</code></td><td>Compact handoff for a session or one task</td><td class="ro">Nothing</td></tr>
+              <tr><td><code class="cmd" data-entry="artifact">/forge-artifact</code></td><td>List, read and edit session Markdown</td><td>After a preview</td></tr>
+              <tr><td><code class="cmd" data-entry="checks">/forge-checks</code></td><td>Preview or run the committed checks</td><td>Logs only</td></tr>
+              <tr><td><code class="cmd" data-entry="status">/forge-status</code></td><td>Summarize committed sessions</td><td class="ro">Nothing</td></tr>
+              <tr><td><code class="cmd" data-entry="diff">/forge-diff</code></td><td>Audit a session against its baseline</td><td class="ro">Nothing</td></tr>
+              <tr class="user-only"><td><code class="cmd" data-entry="abort">/forge-abort</code></td><td>Stop a session and keep its work</td><td>aborted.md</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note"><strong>Only you start <code class="cmd" data-entry="execute">/forge-execute</code> and <code class="cmd" data-entry="abort">/forge-abort</code>.</strong> <span data-agent="lock">Claude Code commands carry <code>disable-model-invocation</code>, so the model never runs them on its own.</span></p>
+        <p>Optional: add <code>--tickets</code> when installing and ask your agent to use <code>forge-tickets</code> to connect your issue tracker. FORGE itself never signs in anywhere.</p>
+      </section>
+
+      <section class="chapter" data-reveal id="plans" aria-labelledby="plans-title">
+        <p class="num" aria-hidden="true">04</p>
+        <p class="label">04 &nbsp; / &nbsp; Plans that validate</p>
+        <h2 id="plans-title">Small tasks, exact files.</h2>
+        <p>Your agent writes the plan; this is what FORGE expects. Each task has a status, a category, its dependencies and the exact files it owns. Batches set the order.</p>
+        <div class="code doc"><div class="code-bar"><span>plan.md</span><span>validates</span></div><pre data-copy data-lang="md">## Tasks
+
+### T1: Parse playlist files
+- **Status**: pending
+- **Category**: implementation
+- **Depends on**: none
+- **Files**: `src/playlist.rs`
+
+Read M3U and PLS files into one `Playlist` type.
+
+### T2: Test the playlist parser
+- **Status**: pending
+- **Category**: test
+- **Depends on**: none
+- **Files**: `tests/playlist.rs`
+
+Cover both formats, empty files and broken lines.
+
+### T3: Document playlist import
+- **Status**: pending
+- **Category**: docs
+- **Depends on**: T1
+- **Files**: `README.md`
+
+Describe the supported formats.
+
+## Execution batches
+
+| Batch | Tasks  | Strategy   | Notes               |
+| ----- | ------ | ---------- | ------------------- |
+| B1    | T1, T2 | parallel   | Disjoint files      |
+| B2    | T3     | sequential | Needs the final API |</pre></div>
+        <ul class="rules">
+          <li><strong>Pair every implementation with a test.</strong> A test task in the same batch with its own files, or a concrete <code>Tests included:</code> note.</li>
+          <li><strong>Parallel means disjoint.</strong> Use <code>parallel</code> only when tasks touch different files. <code>sequential</code> runs rows in order.</li>
+          <li><strong>Dependencies point backwards.</strong> A task depends only on tasks in earlier batches, and each task appears once.</li>
+          <li><strong>One branch if you prefer.</strong> Approve with <code>--single-branch</code> and every batch runs in order on the session branch, without task worktrees.</li>
+        </ul>
+      </section>
+
+      <section class="chapter" data-reveal id="checks" aria-labelledby="checks-title">
+        <p class="num" aria-hidden="true">05</p>
+        <p class="label">05 &nbsp; / &nbsp; Checks next to the plan</p>
+        <h2 id="checks-title">Proof you can rerun.</h2>
+        <p>Keep the reproduction steps, the code and the expected result together in <code>checks.md</code>. FORGE numbers each code fence, shows you exactly what would run and runs only the selection you confirmed.</p>
+        <div class="split">
+          <div class="code doc"><div class="code-bar"><span>checks.md</span><span>two fences</span></div><pre data-lang="md">## Verify the exported index
+
+```bash
+test -s index.json
+```
+
+```python
+import json
+from pathlib import Path
+assert json.loads(Path("index.json").read_text())["version"] == 1
+```</pre></div>
+          <div class="code"><pre data-copy><i># see the numbered fences, run nothing</i>
+forge checks SESSION --json
+<i># run exactly what you reviewed</i>
+forge checks SESSION --apply --digest DIGEST --json</pre></div>
+        </div>
+        <p>Supported: <code>bash</code>, <code>sh</code>, <code>python</code>, <code>javascript</code>, <code>ruby</code> and <code>pwsh</code>. Text and JSON fences are skipped. The first failing block stops the run, and the full output stays in a log under your Git directory. During execution, <code class="cmd" data-entry="checks">/forge-checks</code> runs them against the task's submitted revision.</p>
+      </section>
+
+      <section class="chapter" data-reveal id="oriented" aria-labelledby="oriented-title">
+        <p class="num" aria-hidden="true">06</p>
+        <p class="label">06 &nbsp; / &nbsp; Stay oriented</p>
+        <h2 id="oriented-title">Ask Git, not memory.</h2>
+        <p>These commands only read and change nothing. Add <code>--json</code> when an agent reads the answer.</p>
+        <dl class="commands">
+          <div><dt><code>forge next</code></dt><dd>What can run now, and what blocks it.</dd></div>
+          <div><dt><code>forge status</code></dt><dd>Every session in this clone; name one for its whole plan.</dd></div>
+          <div><dt><code>forge context SESSION --task T2</code></dt><dd>A compact handoff that fits in an agent's context.</dd></div>
+          <div><dt><code>forge diff SESSION</code></dt><dd>Changes against the baseline, scope leaks and missed promises.</dd></div>
+          <div><dt><code>forge analytics</code></dt><dd>Peak parallel claims, requested changes, failed checks and the longest chain.</dd></div>
+          <div><dt><code>forge report SESSION</code></dt><dd>A Markdown summary for the pull request. It publishes nothing.</dd></div>
+          <div><dt><code>forge reconcile</code></dt><dd>Finds missing, dirty or diverged work after an interruption.</dd></div>
+          <div><dt><code>forge worktrees</code></dt><dd>Classifies every checkout by branch and session.</dd></div>
+        </dl>
+      </section>
+
+      <section class="chapter" data-reveal id="upgrade" aria-labelledby="upgrade-title">
+        <p class="num" aria-hidden="true">07</p>
+        <p class="label">07 &nbsp; / &nbsp; Update and upgrade</p>
+        <h2 id="upgrade-title">New release, same rules.</h2>
+        <p>Ask your agent to follow <a href="/update.txt">update.txt</a>. It runs your installed FORGE against the guide, which compares versions and checksums offline. It never runs the download and writes nothing.</p>
+        <div class="code"><pre data-copy>forge update check --guide update.txt --json
+forge update check --guide update.txt --candidate FILE --json</pre></div>
+        <p>Then refresh the adapters. With no names, <code>forge install</code> updates only the agents already installed in this project. If you changed an entry yourself, FORGE writes nothing and asks your agent to merge your rules into the new template; you see the result before it is applied.</p>
+        <div class="code"><pre data-copy>forge install --dry-run
+forge install
+forge install --check</pre></div>
+      </section>
+
+      <section class="chapter" data-reveal id="help" aria-labelledby="help-title">
+        <p class="num" aria-hidden="true">08</p>
+        <p class="label">08 &nbsp; / &nbsp; When something stalls</p>
+        <h2 id="help-title">Questions people ask.</h2>
+        <div class="faq">
+          <details><summary>My shell runs a different <code>forge</code>.</summary><p>Other tools ship a <code>forge</code> command too. Set <code>FORGE_BIN</code> to the absolute path of FORGE; the installed entries use it before anything on <code>PATH</code>.</p></details>
+          <details><summary>macOS or Windows warns when I start it.</summary><p>The binaries carry no publisher signature. Check the SHA-256 against this site and the signed tag first. The <a href="/ai-install.txt">install guide</a> explains how to allow the file afterwards, and it never turns protections off.</p></details>
+          <details><summary>Execute says <code>blocked</code> or <code>waiting</code>.</summary><p><code>waiting</code> means someone has to answer a request, for example a review. <code>blocked</code> lists its blockers; run <code>forge reconcile</code> to see what drifted, fix it and run the same execute command again. Git is the checkpoint.</p></details>
+          <details><summary>Where are my task worktrees?</summary><p>Under <code>~/.forge/worktrees</code>, in one folder per repository, session, batch and task. They stay after integration. <code>forge retire SESSION</code> previews moving finished ones into <code>archived/</code> and only moves them with <code>--apply</code>.</p></details>
+          <details><summary>Can FORGE delete my work?</summary><p>No. Aborting a session records why and keeps every branch and worktree. Retiring moves checkouts, it never deletes branches.</p></details>
+          <details><summary>Does FORGE send anything anywhere?</summary><p>No. FORGE runs locally, has no telemetry and makes no network calls of its own; even the update check reads a guide you saved. Only your agent, your Git remote and checks or hooks you configure yourself reach the outside.</p></details>
+        </div>
+        <a class="next-read" href="https://github.com/ekelhaft-tools/forge/blob/main/docs/usage.md"><span class="label">Every flag, every contract</span><strong>Read the full CLI manual</strong><svg class="icon"><use href="#out"/></svg></a>
+      </section>
+    </main>
+  </div>
+
+  <footer class="wrap"><span>FORGE &nbsp; / &nbsp; ekelhaft.tools</span><nav aria-label="Legal"><a href="/LICENSE-MIT.txt">MIT</a><a href="/LICENSE-APACHE.txt">Apache-2.0</a><a href="/.well-known/security.txt">Security</a><a href="/impressum/" lang="de" hreflang="de">Impressum</a><a href="/datenschutz/" lang="de" hreflang="de">Datenschutz</a><a href="/privacy/">Privacy</a></nav><a href="#top">Back to top ↑</a></footer>
+</body>
+</html>

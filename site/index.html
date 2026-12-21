@@ -8,6 +8,7 @@
   <meta name="description" content="Give parallel coding agents isolated worktrees, clear ownership and a handoff tied to a Git revision. One local Rust CLI.">
   <link rel="icon" href="mark.svg">
   <link rel="stylesheet" href="style.css">
+  <script defer src="motion.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body id="top">
@@ -19,7 +20,7 @@
   <header>
     <div class="wrap bar">
       <a class="brand" href="#top"><img alt="" src="mark.svg" width="31" height="30">FORGE</a>
-      <nav aria-label="Main"><a href="#workflow">Workflow</a><a href="#analytics">Analytics</a><a href="#downloads">Downloads</a></nav>
+      <nav aria-label="Main"><a href="#why">Why</a><a href="docs/">Docs</a><a href="#workflow">Workflow</a><a href="#analytics">Analytics</a><a href="#downloads">Downloads</a></nav>
       <a class="guide" href="ai-install.txt">ai-install.txt <svg class="icon"><use href="#out"/></svg></a>
     </div>
   </header>
@@ -37,9 +38,9 @@
         <div class="hint" role="status" id="feedback">Paste the prompt into your coding agent.</div>
         <textarea id="prompt" aria-label="Installation prompt" readonly hidden>Help me install FORGE using https://forge.ekelhaft.tools/ai-install.txt. Check my OS, Git and coding agent, verify the download, and preview the adapter paths. Ask before changing user-wide settings or connecting a ticket system.</textarea>
       </div>
-      <img class="stack" src="stack.svg" width="640" height="590" alt="A plan branches into parallel worktrees, then converges into one Git history.">
+      <picture><source srcset="stack-live.svg" media="(prefers-reduced-motion: no-preference)"><img class="stack" src="stack.svg" width="640" height="590" alt="A plan branches into parallel worktrees, then converges into one Git history."></picture>
     </section>
-    <aside class="wrap supported" aria-label="Supported coding agents">
+    <aside class="wrap supported" aria-label="Supported coding agents" data-reveal>
       <span class="label">Works with</span>
       <span><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M2 1h20v22H2zm5 5v12h10V6z"/><path d="M7 11h10v7H7z" opacity=".55"/></svg>OpenCode</span>
       <span><svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.7"><path d="m3 6 22 16M2 19 26 9M12 1l4 26M6 25 22 3M1 12l26 4M20 26 8 2M8 26l12-24"/></svg>Claude Code</span>
@@ -50,9 +51,27 @@
       <span><svg viewBox="0 0 28 26" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10V7q0-5 11-5t11 5v12q-11 9-22 0zm0 0q1 2 6 2t5-7q0 7 5 7t6-2M10 15v4m8-4v4M1 13v6m26-6v6"/></svg>Copilot</span>
       <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20V11a9 9 0 1 1 18 0v9l-5-2-4 3-4-3zM9 10v4m6-4v4"/></svg>Kiro</span>
     </aside>
-    <section class="wrap section demo" id="workflow">
+    <section class="wrap section why" id="why" data-reveal>
+      <p class="label">01 &nbsp; / &nbsp; Why FORGE</p>
+      <h2>Three agents, one repository, no collisions.</h2>
+      <p>One agent in one checkout is easy. Run three at once and they edit the same files, forget what was agreed and leave you a pile of branches to untangle. FORGE adds the structure parallel work needs, without adding a service.</p>
+      <ul class="versus" data-reveal>
+        <li><p class="without"><span>Agents edit the same files and overwrite each other.</span></p><p class="with"><strong>Exact ownership.</strong> Each task names its files and runs in its own Git worktree. FORGE rejects a submission that strays outside them.</p></li>
+        <li><p class="without"><span>Context gets lost between sessions, models and people.</span></p><p class="with"><strong>A handoff in Git.</strong> Any agent picks up a task from a compact brief: the approved plan, its files, its checks and what is still missing.</p></li>
+        <li><p class="without"><span>Nobody can say which version of the plan was approved.</span></p><p class="with"><strong>Pinned approval.</strong> You approve one plan digest on one base commit. If either changes, execution stops.</p></li>
+        <li><p class="without"><span>“Done” means the agent said so.</span></p><p class="with"><strong>Evidence, not claims.</strong> A task counts once its checks ran against the submitted revision and a reviewer who did not write it approved it.</p></li>
+        <li><p class="without"><span>A crash or a closed laptop loses the run.</span></p><p class="with"><strong>Resumable by design.</strong> Every decision is a commit. Run the same command again and FORGE continues from Git.</p></li>
+        <li><p class="without"><span>One more platform to host, pay for and trust.</span></p><p class="with"><strong>One local binary.</strong> No account, no daemon, no telemetry. It works with the coding agent you already use.</p></li>
+      </ul>
+      <div class="numbers">
+        <div><strong data-count="8">8</strong><span>Coding agents</span></div>
+        <div><strong data-count="11">11</strong><span>Entries, one workflow</span></div>
+        <div><strong>0</strong><span>Services, accounts or telemetry</span></div>
+      </div>
+    </section>
+    <section class="wrap section demo" id="workflow" data-reveal>
       <div>
-        <p class="label">01 &nbsp; / &nbsp; Workflow</p>
+        <p class="label">02 &nbsp; / &nbsp; Workflow</p>
         <h2>Execute an approved plan.</h2>
         <p>All eight harnesses share eleven entries. Pick up a session with <code>forge-context</code>, edit its Markdown with <code>forge-artifact</code> and work through approved batches with <code>forge-execute</code>.</p>
         <p>Keep verification beside the instructions in <code>checks.md</code>. Preview the Bash and Python blocks with <code>forge-checks</code>, then run the ones you reviewed against the submitted revision.</p>
@@ -105,13 +124,19 @@
 }</pre>
       </div>
     </section>
-    <section class="wrap section demo" id="analytics">
+    <section class="wrap section demo" id="analytics" data-reveal>
       <div>
-        <p class="label">02 &nbsp; / &nbsp; Local analytics</p>
+        <p class="label">03 &nbsp; / &nbsp; Local analytics</p>
         <h2>See where work stalls.</h2>
         <p><code>forge analytics</code> shows peak parallel claims, requested changes, failed checks and the longest dependency chain across committed sessions. It runs locally, without telemetry or a daemon.</p>
       </div>
-      <div class="terminal">
+      <div class="panels">
+        <div class="pulse" aria-hidden="true" hidden>
+          <div class="term-bar"><span>Pulse · player · 60 min</span><span class="keys"><i class="k-claim"></i>Claim<i class="k-submit"></i>Submit<i class="k-review"></i>Review<i class="k-merge"></i>Merge</span></div>
+          <div class="track"><div class="drift"></div><span class="now"></span></div>
+          <div class="ticks"><span>-60 min</span><span>-45</span><span>-30</span><span>-15</span><span>now</span></div>
+        </div>
+        <div class="terminal">
         <div class="term-bar"><span>~/project</span><span>Example · excerpt</span></div>
         <pre><b>$</b> forge analytics player --json
 
@@ -122,10 +147,11 @@
     "failed_checks": <b>1</b>
   }
 }</pre>
+        </div>
       </div>
     </section>
-    <section class="wrap section" id="downloads">
-      <p class="label">03 &nbsp; / &nbsp; Downloads</p>
+    <section class="wrap section" id="downloads" data-reveal>
+      <p class="label">04 &nbsp; / &nbsp; Downloads</p>
       <h2>FORGE v{{VERSION}}</h2>
       <p>One Rust binary, free software under <a href="LICENSE-MIT.txt">MIT</a> or <a href="LICENSE-APACHE.txt">Apache-2.0</a>. Bring Git 2.38+ and verify the SHA-256 before running it, against this site and against the signed Git tag <code>v{{VERSION}}</code>. The binaries carry no publisher signature, so macOS and Windows may warn on first start; the install guide says what to do.</p>
       <div class="targets">
@@ -133,7 +159,7 @@
         <div><h3>Linux <small>glibc 2.28+</small></h3><a download href="releases/{{REVISION}}/forge-linux-arm64">ARM64 <svg class="icon"><use href="#down"/></svg></a><a download href="releases/{{REVISION}}/forge-linux-x64">x64 <svg class="icon"><use href="#down"/></svg></a></div>
         <div><h3>Windows</h3><a download href="releases/{{REVISION}}/forge-windows-arm64.exe">ARM64 <svg class="icon"><use href="#down"/></svg></a><a download href="releases/{{REVISION}}/forge-windows-x64.exe">x64 <svg class="icon"><use href="#down"/></svg></a></div>
       </div>
-      <div class="links"><a href="ai-install.txt">Install guide ↗</a><a href="update.txt">Update guide ↗</a><a href="changes.txt">Changelog ↗</a><a download href="releases/{{REVISION}}/SHA256SUMS">SHA-256 checksums ↓</a><a href="https://github.com/ekelhaft-tools/forge/releases/tag/v{{VERSION}}">Signed tag v{{VERSION}} ↗</a><a download href="releases/{{REVISION}}/forge-source.tar.gz">Source .tar.gz ↓</a></div>
+      <div class="links"><a href="docs/">Field guide →</a><a href="ai-install.txt">Install guide ↗</a><a href="update.txt">Update guide ↗</a><a href="changes.txt">Changelog ↗</a><a download href="releases/{{REVISION}}/SHA256SUMS">SHA-256 checksums ↓</a><a href="https://github.com/ekelhaft-tools/forge/releases/tag/v{{VERSION}}">Signed tag v{{VERSION}} ↗</a><a download href="releases/{{REVISION}}/forge-source.tar.gz">Source .tar.gz ↓</a></div>
       <details>
         <summary>Install manually or add ticket support</summary>
         <p>Save the verified binary as <code>forge</code> (Windows: <code>forge.exe</code>) on your user PATH. Make it executable on Unix. In a Git project, replace <code>codex</code> with your agent: <code>opencode</code>, <code>claude</code>, <code>codex</code>, <code>cursor</code>, <code>gemini</code>, <code>antigravity</code>, <code>copilot</code> or <code>kiro</code>.</p>

@@ -28,7 +28,8 @@ MACHINES = {
 # Stamped with the release; the rest of the site is copied as is.
 TEMPLATES = ("index.html", "ai-install.txt", "changes.txt", "update.txt")
 STATIC = (
-    "style.css", "app.js", "stack.svg", "mark.svg",
+    "style.css", "motion.js", "app.js", "stack.svg", "stack-live.svg", "mark.svg",
+    "docs/index.html", "docs/docs.css", "docs/docs.js",
     "impressum/index.html", "datenschutz/index.html", "privacy/index.html",
     ".well-known/security.txt",
 )

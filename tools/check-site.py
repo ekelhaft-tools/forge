@@ -19,7 +19,8 @@ def check(browser, url, output):
     page = browser.new_page(permissions=["clipboard-read", "clipboard-write"])
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on("response", lambda r: errors.append(r.url) if not r.ok else None)
+    # 304: the browser revalidated a cached file after a reload.
+    page.on("response", lambda r: errors.append(f"{r.status} {r.url}") if not (r.ok or r.status == 304) else None)
     page.goto(url)
     for width in (1440, 1024, 820, 768, 390, 320):
         page.set_viewport_size({"width": width, "height": 900})
@@ -87,9 +88,50 @@ def check(browser, url, output):
         text = page.locator("main").inner_text()
         assert "Gregor Mayr" in text and "legal@ekelhaft.tools" in text, name
         assert page.locator(f'footer a[href="/{name}"]').is_visible(), name
+    check_docs(page, url, output)
     assert not errors, errors
     print("6 viewports, clipboard + fallback, examples, 3 agent guides, 8 downloads,"
-          " licences, security.txt and 3 legal pages OK")
+          " licences, security.txt, 3 legal pages and the field guide OK")
+
+
+def check_docs(page, url, output):
+    page.goto(url)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.locator('header a[href="docs/"]').click()
+    page.wait_for_url(url + "docs/")
+    for width in (1440, 1024, 820, 768, 390, 320):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth") == width, ("docs", width)
+        assert page.locator(".rail a").first.is_visible(), ("docs rail", width)
+        if output and width in (1440, 390):
+            page.screenshot(path=output / f"forge-docs-{width}.png", full_page=True)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    # Every site-relative link and asset on the guide resolves.
+    for path in set(page.locator("[href^='/'], [src^='/']").evaluate_all(
+            "nodes => nodes.map(n => (n.getAttribute('href') || n.getAttribute('src')).split('#')[0])")):
+        assert page.request.get(url + path.lstrip("/")).ok, path
+    # The picker rewrites every entry, path and install command for the chosen agent.
+    assert page.locator('[data-pick="claude"]').get_attribute("aria-checked") == "true"
+    assert page.locator('[data-entry="execute"]').first.inner_text() == "/forge-execute"
+    page.locator('[data-pick="codex"]').click()
+    assert page.locator('[data-pick="codex"]').get_attribute("aria-checked") == "true"
+    assert {t for t in page.locator('[data-entry="execute"]').all_inner_texts()} == {"$forge-execute"}
+    assert set(page.locator('[data-agent="dir"]').all_inner_texts()) == {".agents/"}
+    assert "forge install codex --check" in page.locator("#install").inner_text()
+    assert "openai.yaml" in page.locator('[data-agent="lock"]').inner_text()
+    page.locator('[data-pick="codex"]').press("ArrowRight")
+    assert page.locator('[data-pick="cursor"]').get_attribute("aria-checked") == "true"
+    assert page.evaluate("document.activeElement.dataset.pick") == "cursor"
+    # Copy buttons copy the block they sit on.
+    page.locator("#install .code .copy").first.click()
+    page.locator("#install .copy.done").wait_for(timeout=3000)
+    assert "forge.ekelhaft.tools/ai-install.txt" in page.evaluate("navigator.clipboard.readText()")
+    # The rail follows the chapter in view.
+    page.locator('.rail a[href="#checks"]').click()
+    page.wait_for_function("document.querySelector('.rail a[href=\"#checks\"]').getAttribute('aria-current') === 'location'")
+    page.locator(".faq summary").first.click()
+    assert "FORGE_BIN" in page.locator(".faq details[open]").inner_text()
+    assert page.evaluate("localStorage.length + sessionStorage.length + document.cookie.length") == 0
 
 
 if __name__ == "__main__":

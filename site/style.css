@@ -126,3 +126,82 @@ nav a[aria-current=page] { color: var(--mint) }
   .supported { grid-template-columns: repeat(2, auto) }
   footer { font-size: 10px }
 }
+
+/* Motion. Only with script and without reduced motion: motion.js sets .motion. */
+@keyframes rise { from { opacity: 0; transform: translateY(14px) } }
+@keyframes appear { from { opacity: 0; transform: translateY(26px) scale(.97) } }
+@keyframes hot { 50% { opacity: .35 } }
+@keyframes line { from { opacity: 0; transform: translateY(5px) } to { opacity: 1; transform: none } }
+@keyframes type { from { opacity: 1; clip-path: inset(0 100% 0 0) } to { opacity: 1; clip-path: inset(0) } }
+@keyframes blink { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
+@keyframes drift { to { transform: translateX(-50%) } }
+.motion .reveal { opacity: 0; transform: translateY(24px); transition: opacity .8s cubic-bezier(.2, .7, .2, 1), transform .8s cubic-bezier(.2, .7, .2, 1) }
+.motion .reveal.shown { opacity: 1; transform: none }
+.motion .label i { animation: hot 2.4s ease-in-out infinite }
+.motion .hero .intro > * { animation: rise .8s cubic-bezier(.2, .7, .2, 1) both }
+.motion .hero .intro > :nth-child(2) { animation-delay: .07s }
+.motion .hero .intro > :nth-child(3) { animation-delay: .14s }
+.motion .hero .intro > :nth-child(n+4) { animation-delay: .22s }
+.hero picture { display: contents }
+.motion .stack { animation: appear 1.3s .15s cubic-bezier(.2, .7, .2, 1) both }
+
+/* Terminals type their command, then print line by line, then wait. */
+.motion .terminal .ln { display: inline-block; opacity: 0 }
+.motion .terminal .play .ln { animation: line .35s calc(1s + var(--i) * 60ms) both }
+.motion .terminal .play .ln:first-child { animation: type .8s steps(var(--c)) .15s both }
+.motion .terminal pre::after { content: ""; display: inline-block; width: .55em; height: 1.1em; margin-left: .25em; vertical-align: -.2em; background: var(--mint); opacity: 0 }
+.motion .terminal .play::after { animation: blink 1.1s steps(1) calc(1.2s + var(--n) * 60ms) infinite }
+
+/* Pulse: one session's hour, drifting left. Drawn by app.js. */
+.panels { display: grid; gap: 14px; min-width: 0 }
+.pulse { background: #0e1010; border: 1px solid #303433; border-radius: 10px; overflow: hidden }
+.keys { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px }
+.keys i { width: 8px; height: 8px; margin-left: 8px; border-radius: 2px }
+.k-claim, .m-claim { background: var(--mint) }
+.k-submit, .m-submit { background: #a7b4ff }
+.k-review, .m-review { background: #ffcf6b }
+.k-merge, .m-merge { background: #f5f6f6 }
+.track { position: relative; height: 100px; margin: 12px 24px 0; overflow: hidden; border-bottom: 1px solid var(--edge);
+  background: linear-gradient(#1b1e1e, #1b1e1e) 0 21px / 100% 1px no-repeat, linear-gradient(#1b1e1e, #1b1e1e) 0 51px / 100% 1px no-repeat, linear-gradient(#1b1e1e, #1b1e1e) 0 81px / 100% 1px no-repeat;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%); mask-image: linear-gradient(90deg, transparent, #000 10%) }
+.drift { position: absolute; inset: 0 auto 0 0; width: 200%; animation: drift 60s linear infinite }
+.drift i { position: absolute; top: calc(21px + var(--lane) * 30px); width: 9px; height: 9px; border-radius: 2px; transform: translate(-50%, -50%) }
+.drift .m-bar { height: 4px; border-radius: 2px; background: #39ff9f3d; transform: translateY(-50%) }
+.m-fail { background: #ff6b6b; box-shadow: 0 0 10px #ff6b6b99 }
+.m-changes { border: 2px solid #ffcf6b }
+.m-merge { box-shadow: 0 0 10px #ffffff55 }
+.now { position: absolute; inset: 0 0 0 auto; width: 2px; background: var(--mint); box-shadow: 0 0 12px var(--mint); animation: hot 2.4s ease-in-out infinite }
+.ticks { display: flex; justify-content: space-between; padding: 8px 24px 14px; color: #6e7573; font: 11px var(--mono) }
+@media (max-width: 800px) {
+  .pulse .term-bar { flex-wrap: wrap; gap: 8px }
+  .keys { justify-content: flex-start }
+  .keys i:first-child { margin-left: 0 }
+  .track { margin-inline: 18px }
+  .ticks { padding-inline: 18px }
+}
+
+/* Why FORGE: each problem crossed out, the answer beside it. */
+.why h2 { max-width: 20ch }
+.versus { list-style: none; padding: 0; margin: 48px 0 0; border-top: 1px solid var(--edge) }
+.versus li { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 10px 56px; padding: 26px 0; border-bottom: 1px solid var(--edge) }
+.section .versus p { position: relative; max-width: none; margin: 0; padding-left: 32px; font-size: 16px; line-height: 1.6 }
+.versus p::before { position: absolute; left: 0; top: 0; font: 600 15px/1.65 var(--mono) }
+.section .versus .without { color: #80878a }
+.versus .without::before { content: "✕"; color: #ff6b6b }
+.versus .without span { background: linear-gradient(#ff6b6bb3, #ff6b6bb3) 0 58% / 100% 1.5px no-repeat }
+.section .versus .with { color: #c9cfcd }
+.versus .with::before { content: "→"; color: var(--mint) }
+.versus .with strong { color: var(--ink, #f5f6f6); font-weight: 650 }
+.motion .versus li .without span { background-size: 0 1.5px; transition: background-size .9s .45s cubic-bezier(.6, 0, .2, 1) }
+.motion .versus li.shown .without span { background-size: 100% 1.5px }
+.numbers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin-top: 56px; background: var(--edge); border: 1px solid var(--edge); border-radius: 12px; overflow: hidden }
+.numbers div { padding: 28px 30px; background: #0c0d0d }
+.numbers strong { display: block; color: var(--mint); font-size: clamp(48px, 5.4vw, 80px); line-height: 1; font-weight: 700; letter-spacing: -.06em; text-shadow: 0 0 28px #39ff9f40; font-variant-numeric: tabular-nums }
+.numbers span { display: block; margin-top: 12px; color: var(--muted); font: 12px/1.5 var(--mono); text-transform: uppercase; letter-spacing: .12em }
+@media (max-width: 800px) {
+  .versus li { grid-template-columns: minmax(0, 1fr); text-align: left }
+  .numbers div { padding: 22px 18px }
+}
+@media (max-width: 560px) {
+  .numbers { grid-template-columns: minmax(0, 1fr) }
+}
