@@ -897,8 +897,12 @@ fn markdown_warnings_are_acknowledged_on_the_exact_artifacts() {
 }
 
 fn budget_rows(check: &Value) -> Vec<(String, String)> {
+    warning_rows(check, "budget")
+}
+
+fn warning_rows(check: &Value, code: &str) -> Vec<(String, String)> {
     let rows = check["findings"].as_array().unwrap().iter();
-    rows.filter(|f| f["code"] == "budget")
+    rows.filter(|f| f["code"] == code)
         .map(|f| {
             assert_eq!(f["severity"], "warning", "{f}");
             (
@@ -977,6 +981,52 @@ fn budget_counts_tasks_and_checks_and_reports_an_invalid_committed_file() {
 }
 
 #[test]
+fn unreadable_budget_files_warn_once_and_keep_the_defaults() {
+    let d = Driver::new("8", None);
+    d.prepare_md(PLAN);
+    let budget = d.repo.root.join(".forge/budget.toml");
+    let only_invalid = |reason: &str| {
+        commit(&d.repo.root);
+        let check = d.repo.run(&["validate", "demo"]);
+        assert_eq!(check["verdict"], "warnings", "{check}");
+        // `tasks = 1` inside the file is ignored: the defaults apply.
+        let rows = budget_rows(&check);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, ".forge/budget.toml");
+        assert!(rows[0].1.starts_with("invalid budget:"), "{rows:?}");
+        assert!(rows[0].1.contains(reason), "{rows:?}");
+    };
+    fs::create_dir_all(&budget).unwrap();
+    fs::write(budget.join("tasks.toml"), "tasks = 1\n").unwrap();
+    only_invalid("invalid or oversized object");
+    fs::remove_dir_all(&budget).unwrap();
+    fs::write(&budget, b"tasks = 1\n# \xff\n").unwrap();
+    only_invalid("not UTF-8");
+    let padding = "#".repeat(2 * 1024 * 1024);
+    fs::write(&budget, format!("tasks = 1\n{padding}\n")).unwrap();
+    only_invalid("invalid or oversized object");
+}
+
+#[test]
+fn unparseable_checks_warn_regardless_of_the_budget() {
+    let d = Driver::new("8", None);
+    d.prepare_md(PLAN);
+    fs::write(d.repo.dir().join("checks.md"), "```bash\ntrue\n").unwrap();
+    let budget = d.repo.root.join(".forge/budget.toml");
+    for limits in ["", "checks = 0\n"] {
+        fs::write(&budget, limits).unwrap();
+        commit(&d.repo.root);
+        let check = d.repo.run(&["validate", "demo"]);
+        assert_eq!(check["verdict"], "warnings", "{check}");
+        assert!(budget_rows(&check).is_empty(), "{check}");
+        let rows = warning_rows(&check, "checks");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, ".forge/sessions/demo/checks.md");
+        assert!(rows[0].1.contains("unclosed fence"), "{rows:?}");
+    }
+}
+
+#[test]
 fn combined_brief_replaces_research_for_small_work() {
     let d = Driver::new("8", None);
     let base = git(&d.repo.root, &["rev-parse", "HEAD"]);
@@ -1021,6 +1071,9 @@ fn combined_brief_replaces_research_for_small_work() {
     fs::write(&input, PLAN).unwrap();
     d.repo.run(&["plan", "demo", "--file", src, "--apply"]);
     commit(&d.repo.root);
+    // Before validation, `validate` and the runner both read it as planned.
+    assert_eq!(d.repo.run(&["validate", "demo"])["phase"], "planned");
+    assert_eq!(d.repo.run(&["execute", "demo"])["phase"], "planned");
     // Once planned, the combined brief must keep its direction and code map.
     update(options, Some("chosen direction"));
     let check = d.repo.run(&["validate", "demo", "--apply"]);
@@ -1038,6 +1091,79 @@ fn combined_brief_replaces_research_for_small_work() {
     let req = &d.run()["requests"][0];
     assert_eq!(req["request"], "implement", "{req}");
     assert_eq!(req["research"], ".forge/sessions/demo/brainstorm.md");
+}
+
+#[test]
+fn an_incomplete_brief_needs_research_and_reads_as_legacy() {
+    let d = Driver::new("8", None);
+    let input = d.repo.root.with_file_name("input.md");
+    let src = input.to_str().unwrap();
+    let options = "# Brainstorm\n\n## Options\n\n### Option A: Small\n\n### Option B: Large\n";
+    // A chosen direction without a code map is no combined brief.
+    let direction = format!("{options}\n## Chosen direction\n\nA as selected by the owner.\n");
+    fs::write(&input, &direction).unwrap();
+    d.repo
+        .run(&["brainstorm", "demo", "--file", src, "--apply"]);
+    commit(&d.repo.root);
+    fs::write(&input, PLAN).unwrap();
+    d.repo.fails(
+        &["plan", "demo", "--file", src],
+        "run research first or add",
+    );
+    // A plan committed without the command stays legacy until researched.
+    fs::write(d.repo.dir().join("plan.md"), PLAN).unwrap();
+    commit(&d.repo.root);
+    let phases = || {
+        let check = d.repo.run(&["validate", "demo"]);
+        let codes = check["findings"].as_array().unwrap().iter();
+        assert!(
+            codes.map(|f| &f["code"]).any(|c| c == "preparation"),
+            "{check}"
+        );
+        let run = d.repo.run(&["execute", "demo"]);
+        (check["phase"].clone(), run["phase"].clone())
+    };
+    assert_eq!(phases(), (json!("legacy"), json!("legacy")));
+    fs::write(d.repo.dir().join("brainstorm.md"), options).unwrap();
+    commit(&d.repo.root);
+    assert_eq!(phases(), (json!("legacy"), json!("legacy")));
+}
+
+#[test]
+fn an_empty_research_file_makes_an_earlier_report_stale() {
+    let d = Driver::new("8", None);
+    let base = git(&d.repo.root, &["rev-parse", "HEAD"]);
+    let input = d.repo.root.with_file_name("input.md");
+    let brief = "# Brainstorm\n\n## Options\n\n### Option A: Small\n\n### Option B: Large\n\n## Chosen direction\n\nA as selected by the owner.\n\n## Code map\n\n- `base` — entry point.\n";
+    for (phase, raw) in [("brainstorm", brief), ("plan", PLAN)] {
+        fs::write(&input, raw).unwrap();
+        d.repo
+            .run(&[phase, "demo", "--file", input.to_str().unwrap(), "--apply"]);
+        commit(&d.repo.root);
+    }
+    let check = d.repo.run(&["validate", "demo", "--apply"]);
+    assert_eq!(check["verdict"], "ok", "{check}");
+    commit(&d.repo.root);
+    let digest = check["digest"].as_str().unwrap().to_string();
+    fs::write(d.repo.dir().join("research.md"), "").unwrap();
+    commit(&d.repo.root);
+    let stale = d.repo.run(&["validate", "demo"]);
+    assert_eq!(
+        (&stale["phase"], &stale["stale"]),
+        (&json!("stale"), &json!(true)),
+        "{stale}"
+    );
+    assert_eq!(d.repo.run(&["execute", "demo"])["phase"], "stale");
+    // Revalidation names the empty file as a preparation error.
+    assert_eq!(stale["verdict"], "errors", "{stale}");
+    let rows = stale["findings"].as_array().unwrap();
+    assert!(rows.iter().any(|f| f["code"] == "preparation"), "{stale}");
+    d.repo.fails(
+        &[
+            "approve", "demo", "--by", "owner", "--base", &base, "--digest", &digest,
+        ],
+        "stale",
+    );
 }
 
 #[test]

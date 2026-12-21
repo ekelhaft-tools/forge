@@ -122,6 +122,13 @@ fn combined(brainstorm: &str) -> bool {
     section(brainstorm, "Chosen direction").is_some() && section(brainstorm, "Code map").is_some()
 }
 
+/// Before validation a Markdown session is `planned` once its brief is
+/// complete: a non-empty `research.md` or a combined brief. `validate` and the
+/// runner share this rule; otherwise the session reads as legacy.
+pub(crate) fn planned(brainstorm: &str, research: Option<&str>) -> bool {
+    research.is_some_and(|r| !r.is_empty()) || combined(brainstorm)
+}
+
 /// Ready to plan: `research.md` holds the direction and code map, or, when it
 /// is absent, `brainstorm.md` does.
 fn briefed(brainstorm: &str, research: Option<&str>) -> Result<()> {
@@ -257,18 +264,24 @@ impl Documents {
     }
 
     fn fingerprint(&self, id: &str, pending: &str) -> String {
-        hash(
-            &json!([
-                "forge-markdown-v1",
-                id,
-                self.parent,
-                self.brainstorm,
-                // An absent file hashes as before: the empty string.
-                self.research.as_deref().unwrap_or_default(),
-                pending
-            ])
-            .to_string(),
-        )
+        let mut inputs = json!([
+            "forge-markdown-v1",
+            id,
+            self.parent,
+            self.brainstorm,
+            // An absent file hashes as before: the empty string.
+            self.research.as_deref().unwrap_or_default(),
+            pending
+        ]);
+        // A present but empty research.md fails preparation; mark it so that
+        // committing one makes an earlier report stale. Other inputs keep
+        // their previous fingerprint.
+        if self.research.as_deref() == Some("")
+            && let Some(items) = inputs.as_array_mut()
+        {
+            items.push(json!("empty research.md"));
+        }
+        hash(&inputs.to_string())
     }
 
     fn replay(
@@ -419,5 +432,26 @@ mod tests {
         let recorded = format!("{}# Validation\n\nVerdict: **ok**\n", validation::MARKER);
         assert!(is_bound(&recorded));
         assert!(!is_bound("# Validation\n\nVerdict: **ok**\n"));
+    }
+
+    #[test]
+    fn only_an_empty_research_file_changes_the_fingerprint() {
+        let docs = |research: Option<&str>| Documents {
+            parent: None,
+            brainstorm: "b".into(),
+            research: research.map(Into::into),
+            plan: String::new(),
+            validation: None,
+            status: None,
+            aborted: false,
+            checks: None,
+        };
+        // The encoding before an empty research.md was distinguished.
+        let before = |research: &str| {
+            hash(&json!(["forge-markdown-v1", "demo", null, "b", research, "p"]).to_string())
+        };
+        assert_eq!(docs(None).fingerprint("demo", "p"), before(""));
+        assert_eq!(docs(Some("r")).fingerprint("demo", "p"), before("r"));
+        assert_ne!(docs(Some("")).fingerprint("demo", "p"), before(""));
     }
 }

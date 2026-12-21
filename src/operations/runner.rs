@@ -578,17 +578,17 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
                 blobs.read(head, &format!("{path}/validation.md"), git::PLAN_LIMIT)?
             {
                 crate::workflow::committed_phase(repo, root, head, &report)?
-            } else if blobs
-                .read(head, &format!("{path}/research.md"), git::PLAN_LIMIT)?
-                .is_some()
-                || blobs
-                    .read(head, &format!("{path}/brainstorm.md"), git::PLAN_LIMIT)?
-                    .is_some()
-            {
-                // A combined brief has no research.md; legacy plans lack both.
-                "planned"
             } else {
-                "legacy"
+                // Same rule as `validate`: a non-empty research.md or a
+                // combined brief; legacy plans lack both.
+                let research = blobs.read(head, &format!("{path}/research.md"), git::PLAN_LIMIT)?;
+                let brainstorm =
+                    blobs.read(head, &format!("{path}/brainstorm.md"), git::PLAN_LIMIT)?;
+                if crate::workflow::planned(&brainstorm.unwrap_or_default(), research.as_deref()) {
+                    "planned"
+                } else {
+                    "legacy"
+                }
             }
         } else {
             pass.blockers.insert(

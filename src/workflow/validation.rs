@@ -1,4 +1,4 @@
-use super::{Contract, Documents, briefed, budget::Budget, combined, hash, now, read, write};
+use super::{Contract, Documents, briefed, budget::Budget, hash, now, planned, read, write};
 use crate::{
     Result, context,
     events::State,
@@ -220,20 +220,32 @@ fn inspect(repo: &Repo, head: &str, id: &str, docs: &Documents) -> Result<Vec<Fi
         }
     }
     // Advisory weight limits: warnings only, so approval needs --ack-warnings.
-    let warn = |file: String, message: String| Finding {
+    let warn = |code, file: String, message: String| Finding {
         severity: "warning",
-        code: "budget",
+        code,
         task: String::new(),
         file,
         message,
     };
-    let (budget, invalid) = Budget::load(&mut Blobs::open(&repo.root)?, head)?;
+    let (budget, invalid) = Budget::load(&mut Blobs::open(&repo.root)?, head);
     if let Some(message) = invalid {
-        findings.push(warn(super::budget::FILE.into(), message));
+        findings.push(warn("budget", super::budget::FILE.into(), message));
     }
     let prefix = session::prefix(id);
-    for (file, message) in budget.exceeded(&docs.plan, old.tasks.len(), docs.checks.as_deref()) {
-        findings.push(warn(format!("{prefix}/{file}"), message));
+    let checks = docs.checks.as_deref();
+    // A broken checks.md would only fail at `forge checks`; warn regardless
+    // of the budget, so a disabled limit cannot hide it.
+    let fences = match checks.map(crate::operations::Checks::executable) {
+        Some(Ok(count)) => Some(count),
+        Some(Err(e)) => {
+            let message = format!("cannot parse executable blocks: {e}");
+            findings.push(warn("checks", format!("{prefix}/checks.md"), message));
+            None
+        }
+        None => None,
+    };
+    for (file, message) in budget.exceeded(&docs.plan, old.tasks.len(), checks, fences) {
+        findings.push(warn("budget", format!("{prefix}/{file}"), message));
     }
     Ok(findings)
 }
@@ -454,8 +466,7 @@ pub fn validate(
         }
     } else if let Some(v) = &docs.validation {
         super::verdict_phase(v)
-    } else if docs.research.as_deref().is_some_and(|r| !r.is_empty()) || combined(&docs.brainstorm)
-    {
+    } else if planned(&docs.brainstorm, docs.research.as_deref()) {
         "planned"
     } else {
         "legacy"

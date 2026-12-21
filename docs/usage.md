@@ -205,7 +205,9 @@ BASE=$(git rev-parse HEAD)
 `brainstorm.md` needs `## Options`. `research.md` records `## Chosen direction`
 and `## Code map`. For small work `brainstorm.md` may carry both sections
 itself once the human has chosen; `research.md` is then optional and
-implement packets point to `brainstorm.md`. See the
+implement packets point to `brainstorm.md`. An empty `research.md` still
+counts as present and fails preparation; committing one after validation
+makes the report stale. See the
 [workflow skill](../adapters/forge-workflow.md) for the task and batch schema.
 `validate` reports findings even on invalid plans:
 inspect `verdict`, not just the exit code. Only `--apply` records the report.
@@ -215,7 +217,8 @@ Use `--ack-warnings` only after human acknowledgment, `--gate-receipt REF`
 for reviewed entry prerequisites and `--single-branch` for Mode B.
 
 `validate` also weighs each session against the repository budget in a
-committed `.forge/budget.toml`. Without the file these defaults apply:
+committed `.forge/budget.toml`. Without the file these defaults apply, and
+keys left out of it keep them:
 
 ```toml
 plan_bytes = 65536    # size of plan.md
@@ -225,10 +228,14 @@ checks = 20           # executable fences in checks.md
 ```
 
 `0` disables a limit. Every excess is a `budget` warning, so approval needs
-`--ack-warnings`; an invalid file yields one warning and the defaults. Only
-the file committed at the dispatcher head counts, and no plan task can own
-it. Prefer smaller plans or delegated child sessions to acknowledging a
-heavy plan. Records above 2 MiB stay rejected regardless of the budget.
+`--ack-warnings`; an unreadable or invalid file yields one warning and the
+defaults. A `checks.md` that cannot be parsed yields a `checks` warning
+whatever the budget. Only the file committed at the dispatcher head counts,
+and no plan task can own it. Commit it on the base before the session
+starts: approval rejects changes outside session artifacts between base
+and dispatcher head. Prefer smaller plans or delegated child sessions to
+acknowledging a heavy plan. Records above 2 MiB stay rejected regardless
+of the budget.
 
 The dispatcher updates `status.md` and only the task status fields in
 `plan.md`. `diff demo` audits the cumulative changes against the recorded
