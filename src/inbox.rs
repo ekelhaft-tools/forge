@@ -4,10 +4,13 @@
 //! the current checkout and explicit `--repo` paths. Session state comes from
 //! committed dispatcher refs, as `status` reads it; the only live check is
 //! whether an open session's dispatcher checkout has uncommitted changes.
+//! Finished branches are compared with the integration target as the refs
+//! stand, without a fetch, and probe merges never write to the repository.
 use crate::{
     Result,
     context::{self, Row, Summary},
     git::{Blobs, PLAN_LIMIT, Repo, Worktree},
+    integration::{self, Probe, State},
     placement::{self, Marker},
     session, workflow,
 };
@@ -224,6 +227,72 @@ fn classify(s: &Summary, rows: &[Row], validation: Option<&str>, handed_off: boo
     out
 }
 
+/// A read-only Markdown session with open tasks.
+fn running(s: &Summary, found: &Classified) -> bool {
+    s.phase == "legacy" && found.historical && integration::open_tasks(s) > 0
+}
+
+/// Whether to compare the session's branch with the integration target: a
+/// finished branch, or a running read-only Markdown session.
+fn probed(s: &Summary, found: &Classified) -> bool {
+    let handoff = found.needs.iter().any(|n| n.kind == Kind::Handoff);
+    !handoff
+        && s.phase != "incompatible"
+        && !integration::aborted(s)
+        && (integration::finished(s) || running(s, found))
+}
+
+/// Work outside the target is not history. Finished work waits to be
+/// integrated, or first resolved when it conflicts with the target; a running
+/// Markdown session is open, and `forge overlaps` shows its conflicts.
+fn land(into: &str, state: Result<State>, bases: &[String], s: &Summary, found: &mut Classified) {
+    let id = s.session.as_str();
+    let finished = integration::finished(s);
+    let state = match state {
+        Ok(State::Integrated) => return,
+        Ok(state) => state,
+        // Git errors may name absolute paths; `forge overlaps` shows them.
+        Err(_) => {
+            found.historical = false;
+            found.needs.push(need(
+                Kind::Resolve,
+                None,
+                &format!("cannot compare with {into}"),
+                &["overlaps", id],
+            ));
+            return;
+        }
+    };
+    found.open |= running(s, found);
+    found.historical = false;
+    if !finished {
+        return;
+    }
+    let on = if bases.is_empty() {
+        String::new()
+    } else {
+        format!("builds on {}; ", bases.join(" and "))
+    };
+    match state {
+        State::Conflict { files } => {
+            let first = files.first().map_or("", String::as_str);
+            let reason = format!(
+                "finished; {on}conflicts with {into} in {}: {first}",
+                count(files.len(), "file", "files")
+            );
+            found
+                .needs
+                .push(need(Kind::Resolve, None, &reason, &["overlaps", id]));
+        }
+        _ => found.needs.push(need(
+            Kind::Integrate,
+            None,
+            &format!("finished; {on}not in {into}"),
+            &["overlaps", id],
+        )),
+    }
+}
+
 /// Whether the session's registered dispatcher checkout has uncommitted changes.
 fn dirty(trees: &[Worktree], id: &str) -> Result<bool> {
     let branch = format!("forge/{id}/session");
@@ -289,6 +358,10 @@ struct Target {
     sessions: usize,
     items: usize,
     historical: usize,
+    /// The integration target finished branches were compared with.
+    into: Option<String>,
+    /// Session branches that exist only as remote-tracking refs: not read.
+    remote_only: usize,
     error: Option<String>,
     #[serde(skip)]
     common: Option<PathBuf>,
@@ -305,6 +378,8 @@ impl Target {
             sessions: 0,
             items: 0,
             historical: 0,
+            into: None,
+            remote_only: 0,
             error: None,
             common: None,
         }
@@ -336,9 +411,11 @@ fn dedup(targets: Vec<Target>) -> Vec<Target> {
 fn resolve(path: &Path) -> Result<(PathBuf, PathBuf)> {
     let repo = Repo::open(path)?;
     let common = repo.common()?;
+    // A bare repository lists itself first; it has no checkout to read.
     let primary = repo
         .worktrees(&BTreeMap::new())?
-        .first()
+        .iter()
+        .find(|tree| !tree.bare)
         .map(|tree| PathBuf::from(&tree.path))
         .ok_or("no primary worktree")?;
     Ok((primary, common))
@@ -394,7 +471,12 @@ fn inspect(target: &mut Target) -> Result<Vec<Item>> {
     let checkout = target.checkout.clone().ok_or("no checkout")?;
     let views = context::inventory(&checkout)?;
     let repo = Repo::open(&checkout)?;
-    let trees = repo.worktrees(&Repo::refs(&repo.root)?)?;
+    let refs = Repo::refs(&repo.root)?;
+    let trees = repo.worktrees(&refs)?;
+    target.remote_only = repo.remote_sessions(&refs)?.len();
+    // Without a target, finished branches cannot be judged: keep 0.4 behavior.
+    let mut probe = Probe::open(&repo, None).ok().flatten();
+    target.into = probe.as_ref().map(|p| p.name.clone());
     let mut blobs = Blobs::open(&checkout)?;
     let epochs: BTreeMap<String, i64> = repo
         .run(&[
@@ -407,6 +489,7 @@ fn inspect(target: &mut Target) -> Result<Vec<Item>> {
         .filter_map(|(rev, time)| Some((rev.to_owned(), time.parse().ok()?)))
         .collect();
     let mut items = vec![];
+    let mut found = Vec::with_capacity(views.len());
     for view in &views {
         let s = &view.summary;
         let pending = matches!(s.phase.as_str(), "legacy" | "no_plan")
@@ -425,7 +508,29 @@ fn inspect(target: &mut Target) -> Result<Vec<Item>> {
             && crate::workflow::committed(&repo, &mut blobs, &s.session, &s.revision)?
                 .and_then(|state| state.workflow)
                 .is_some_and(|contract| contract.handed_off);
-        let mut found = classify(s, &view.tasks, validation.as_deref(), handed_off);
+        found.push(classify(s, &view.tasks, validation.as_deref(), handed_off));
+    }
+    // Probe every candidate at once; probes run in parallel.
+    if let Some(probe) = probe.as_mut() {
+        let candidates: Vec<usize> = (0..views.len())
+            .filter(|&i| probed(&views[i].summary, &found[i]))
+            .collect();
+        let keys: Vec<(&str, &str)> = candidates
+            .iter()
+            .map(|&i| {
+                let s = &views[i].summary;
+                (s.session.as_str(), s.revision.as_str())
+            })
+            .collect();
+        let into = probe.name.clone();
+        let states = probe.states(&keys);
+        for (&i, state) in candidates.iter().zip(states) {
+            let s = &views[i].summary;
+            land(&into, state, &probe.bases(&s.revision), s, &mut found[i]);
+        }
+    }
+    for (view, mut found) in views.iter().zip(found) {
+        let s = &view.summary;
         if found.open {
             let reason = match dirty(&trees, &s.session) {
                 Ok(false) => None,
@@ -538,6 +643,13 @@ pub fn run(dir: &Path, repos: &[PathBuf], only: bool, json: bool) -> Result<()> 
     ));
     for target in targets.iter().filter(|t| t.state != "ok") {
         text.push_str(&format!("\n{}: {}", target.label, target.state));
+    }
+    for target in targets.iter().filter(|t| t.remote_only > 0) {
+        text.push_str(&format!(
+            "\n{}: {} only on a remote, not read; create local branches to include them",
+            target.label,
+            count(target.remote_only, "session branch", "session branches")
+        ));
     }
     if unmarked > 0 {
         let namespaces = count(unmarked, "namespace", "namespaces");

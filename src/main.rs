@@ -8,6 +8,7 @@ mod git;
 mod graph;
 mod inbox;
 mod install;
+mod integration;
 mod legacy;
 mod migrate;
 mod model;
@@ -150,11 +151,15 @@ enum Command {
     Install(install::Options),
     /// Enumerate committed local session refs, or inspect a named session.
     Status { session: Option<String> },
-    /// Forecast overlapping owned paths of open sessions and waiting work. Read-only.
+    /// Forecast overlapping owned paths of open sessions and waiting work, and
+    /// probe branches not yet integrated. Read-only.
     Overlaps {
         session: Option<String>,
         #[arg(long, requires = "session")]
         task: Option<String>,
+        /// Integration target (default: origin/HEAD, else origin/main, origin/master, main, master).
+        #[arg(long, value_name = "REF")]
+        into: Option<String>,
     },
     /// List what waits on a person across your repositories. Read-only.
     Inbox {
@@ -396,7 +401,11 @@ fn main() -> std::process::ExitCode {
             git::Repo::open(dir).and_then(|repo| operations::run(&repo, cmd, cli.json))
         }
         Command::Status { session: None } => context::status(dir, cli.json),
-        Command::Overlaps { session, task } => context::overlaps(dir, session, task, cli.json),
+        Command::Overlaps {
+            session,
+            task,
+            into,
+        } => context::overlaps(dir, session, task, into, cli.json),
         Command::Inbox { repos, only } => inbox::run(dir, &repos, only, cli.json),
         Command::Worktrees => {
             git::Repo::open(dir).and_then(|repo| context::worktrees(&repo, cli.json))

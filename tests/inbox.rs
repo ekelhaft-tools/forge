@@ -434,3 +434,358 @@ fn unavailable_repositories_are_reported_without_failing() {
         "{error}"
     );
 }
+
+/// A read-only Markdown plan from the repository workflow: one task per
+/// status, no FORGE validation.
+fn legacy_plan(id: &str, statuses: &[&str]) -> String {
+    let mut plan = format!("# Plan — {id}\n\n## Summary\n\nChange files.\n\n## Tasks\n");
+    for (n, status) in statuses.iter().enumerate() {
+        let n = n + 1;
+        plan.push_str(&format!(
+            "\n### T{n}: Step {n}\n\n- **Status**: {status}\n- **Category**: implementation\n- **Depends on**: none\n- **Files**: `f{n}`\n\nDo step {n}.\n"
+        ));
+    }
+    plan.push_str("\n## Execution batches\n\n| Batch | Tasks | Strategy | Notes |\n| ----- | ----- | -------- | ----- |\n| B1 | T1 | sequential | only |\n");
+    plan
+}
+
+/// Commit a legacy session branch from `main` that writes `files`, then
+/// return to `main`.
+fn legacy(repo: &Path, id: &str, statuses: &[&str], files: &[(&str, &str)]) {
+    legacy_on(repo, id, "main", statuses, files);
+}
+
+/// As [`legacy`], but the branch starts at `base`.
+fn legacy_on(repo: &Path, id: &str, base: &str, statuses: &[&str], files: &[(&str, &str)]) {
+    git(
+        repo,
+        &["switch", "-q", "-c", &format!("forge/{id}/session"), base],
+    );
+    let dir = repo.join(format!(".forge/sessions/{id}"));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plan.md"), legacy_plan(id, statuses)).unwrap();
+    fs::write(
+        dir.join("status.md"),
+        "# Status\n\n## Execution\n\nStarted.\n",
+    )
+    .unwrap();
+    for (path, content) in files {
+        fs::write(repo.join(path), content).unwrap();
+    }
+    commit(repo, id);
+    git(repo, &["switch", "-q", "main"]);
+}
+
+fn merge(repo: &Path, id: &str) {
+    git(
+        repo,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            id,
+            &format!("forge/{id}/session"),
+        ],
+    );
+}
+
+fn states(overlaps: &Value) -> Vec<(String, String, bool)> {
+    overlaps["integration"]["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| {
+            (
+                b["session"].as_str().unwrap().to_owned(),
+                b["state"].as_str().unwrap().to_owned(),
+                b["finished"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn unintegrated_branches_wait_to_be_integrated() {
+    let env = Env::new();
+    let repo = env.repo("app");
+    fs::write(repo.join("b"), "b\n").unwrap();
+    commit(&repo, "b");
+
+    // Integrated in three ways: merged, merged with a later status commit,
+    // and squashed into an unrelated commit with the same content.
+    legacy(&repo, "merged", &["done"], &[("a", "a\n")]);
+    merge(&repo, "merged");
+    legacy(&repo, "tail", &["done"], &[("t", "t\n")]);
+    merge(&repo, "tail");
+    git(&repo, &["switch", "-q", "forge/tail/session"]);
+    fs::write(
+        repo.join(".forge/sessions/tail/status.md"),
+        "# Status\n\n## Merged\n",
+    )
+    .unwrap();
+    commit(&repo, "tail: merged");
+    git(&repo, &["switch", "-q", "main"]);
+    legacy(&repo, "squashed", &["done"], &[("s", "s\n")]);
+    fs::write(repo.join("s"), "s\n").unwrap();
+    commit(&repo, "squash");
+    // A merged branch with tasks left open is history too.
+    legacy(&repo, "left-open", &["pending"], &[("l", "l\n")]);
+    merge(&repo, "left-open");
+    let release = git(&repo, &["rev-parse", "HEAD"]);
+
+    // Not integrated: finished, finished but stale, running, given up, and
+    // two finished branches that both add the same file.
+    legacy(&repo, "ready", &["done"], &[("c", "ready\n")]);
+    legacy(&repo, "stale", &["done", "skipped"], &[("b", "stale\n")]);
+    legacy(&repo, "running", &["done", "pending"], &[("d", "d\n")]);
+    legacy(&repo, "dropped", &["done"], &[("e", "e\n")]);
+    git(&repo, &["switch", "-q", "forge/dropped/session"]);
+    fs::write(
+        repo.join(".forge/sessions/dropped/aborted.md"),
+        "# Aborted\n",
+    )
+    .unwrap();
+    commit(&repo, "dropped: abort");
+    git(&repo, &["switch", "-q", "main"]);
+    legacy(&repo, "twin", &["done"], &[("c", "twin\n")]);
+    fs::write(repo.join("b"), "main\n").unwrap();
+    commit(&repo, "main moves on");
+    git(&repo, &["branch", "release", &release]);
+
+    let before = objects_untimed(env.snapshot(&[&repo]));
+    let inbox = env.inbox_at(&repo, &["--only"]);
+    assert_eq!(
+        kinds(&inbox),
+        ["resolve", "integrate", "integrate"],
+        "{inbox}"
+    );
+    let items = inbox["items"].as_array().unwrap();
+    let sessions: Vec<_> = items
+        .iter()
+        .map(|i| i["session"].as_str().unwrap())
+        .collect();
+    assert_eq!(sessions, ["stale", "ready", "twin"]);
+    assert_eq!(
+        items[0]["reason"],
+        "finished; conflicts with main in 1 file: b"
+    );
+    assert_eq!(items[1]["reason"], "finished; not in main");
+    assert_eq!(items[1]["args"], serde_json::json!(["overlaps", "ready"]));
+    let target = &inbox["repositories"][0];
+    assert_eq!(target["into"], "main");
+    assert_eq!(target["sessions"], 9);
+    // merged, tail, squashed, left-open and the aborted session; `running`
+    // is open work, not history.
+    assert_eq!(target["historical"], 5, "{inbox}");
+
+    let overlaps = env.run(&repo, &["overlaps"]);
+    let report = &overlaps["integration"];
+    assert_eq!(report["into"], "main");
+    assert_eq!(report["integrated"], 4, "{report}");
+    let expected: Vec<(String, String, bool)> = [
+        ("ready", "clean", true),
+        ("running", "clean", false),
+        ("stale", "conflict", true),
+        ("twin", "clean", true),
+    ]
+    .iter()
+    .map(|(s, state, f)| ((*s).into(), (*state).into(), *f))
+    .collect();
+    assert_eq!(states(&overlaps), expected);
+    assert_eq!(report["branches"][2]["files"], serde_json::json!(["b"]));
+    assert_eq!(
+        report["pairs"],
+        serde_json::json!([{"first":"ready","second":"twin","files":["c"]}])
+    );
+    assert_eq!(overlaps["remote_only"], 0);
+
+    let one = env.run(&repo, &["overlaps", "stale"]);
+    assert_eq!(states(&one), [("stale".into(), "conflict".into(), true)]);
+    assert_eq!(one["integration"]["pairs"], serde_json::json!([]));
+    let paired = env.run(&repo, &["overlaps", "twin"]);
+    assert_eq!(paired["integration"]["pairs"].as_array().unwrap().len(), 1);
+
+    // Against an older target, the stale branch merges cleanly.
+    let older = env.run(&repo, &["overlaps", "stale", "--into", "release"]);
+    assert_eq!(older["integration"]["into"], "release");
+    assert_eq!(states(&older), [("stale".into(), "clean".into(), true)]);
+    let missing = env.forge(&repo, &["overlaps", "--into", "nowhere"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("--into nowhere: no such commit"),
+        "{missing:?}"
+    );
+
+    let out = env.forge(&repo, &["overlaps"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("\nNot in main @ ")
+            && text
+                .contains(": 4 branches · 1 conflicts with it · 1 colliding pair · 4 integrated"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nconflict stale (executing, finished) · 1 file: b"),
+        "{text}"
+    );
+    assert!(text.contains("\nready to integrate: ready, twin"), "{text}");
+    assert!(text.contains("\nin progress: running"), "{text}");
+    assert!(text.contains("\nready then twin · 1 file: c"), "{text}");
+    env.assert_no_paths(&text);
+    // Probe merges leave no objects, refs or files behind.
+    assert_eq!(objects_untimed(env.snapshot(&[&repo])), before);
+}
+
+/// Git refreshes the modification time of an object it would write again,
+/// even in an alternate store, so that `gc` keeps it. Compare the object
+/// store without those times: a new object still shows as a new line.
+#[test]
+fn stacked_branches_name_the_sessions_they_build_on() {
+    let env = Env::new();
+    let repo = env.repo("app");
+    // `after` starts on a merged branch: an integrated base is not named.
+    legacy(&repo, "landed", &["done"], &[("a", "a\n")]);
+    merge(&repo, "landed");
+    legacy_on(
+        &repo,
+        "after",
+        "forge/landed/session",
+        &["done"],
+        &[("f", "f\n")],
+    );
+    // `wip` is still running; `child` and `grandchild` build on it in turn.
+    legacy(&repo, "wip", &["done", "pending"], &[("w", "w\n")]);
+    legacy_on(
+        &repo,
+        "child",
+        "forge/wip/session",
+        &["done"],
+        &[("c", "c\n")],
+    );
+    legacy_on(
+        &repo,
+        "grandchild",
+        "forge/child/session",
+        &["done"],
+        &[("g", "g\n")],
+    );
+
+    let overlaps = env.run(&repo, &["overlaps"]);
+    let on: Vec<(&str, &Value)> = overlaps["integration"]["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| (b["session"].as_str().unwrap(), &b["on"]))
+        .collect();
+    let none = serde_json::json!([]);
+    let wip = serde_json::json!(["wip"]);
+    let child = serde_json::json!(["child"]);
+    assert_eq!(
+        on,
+        [
+            ("after", &none),
+            ("child", &wip),
+            ("grandchild", &child),
+            ("wip", &none),
+        ],
+        "{overlaps}"
+    );
+    let out = env.forge(&repo, &["overlaps"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("ready to integrate: after, child (on wip), grandchild (on child)"),
+        "{text}"
+    );
+    assert!(text.contains("in progress: wip"), "{text}");
+
+    let inbox = env.inbox_at(&repo, &["--only"]);
+    let reasons: Vec<(&str, &str)> = inbox["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["session"].as_str().unwrap(),
+                i["reason"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("after", "finished; not in main"),
+            ("child", "finished; builds on wip; not in main"),
+            ("grandchild", "finished; builds on child; not in main"),
+        ],
+        "{inbox}"
+    );
+}
+
+fn objects_untimed(snapshot: String) -> String {
+    snapshot
+        .lines()
+        .map(|line| match line.split_once(" SystemTime") {
+            Some((head, _)) if line.contains("/.git/objects/") => head,
+            _ => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn clones_and_bare_repositories_find_their_target() {
+    let env = Env::new();
+    let repo = env.repo("app");
+    legacy(&repo, "ready", &["done"], &[("c", "c\n")]);
+    legacy(&repo, "merged", &["done"], &[("a", "a\n")]);
+    merge(&repo, "merged");
+
+    // A clone has the session branches only as remote-tracking refs.
+    let clone = env.root.join("clone");
+    git(&env.root, &["clone", "-q", repo.to_str().unwrap(), "clone"]);
+    let overlaps = env.run(&clone, &["overlaps"]);
+    assert_eq!(overlaps["remote_only"], 2);
+    assert_eq!(overlaps["integration"]["into"], "origin/main");
+    assert_eq!(overlaps["integration"]["branches"], serde_json::json!([]));
+    let text = String::from_utf8(env.forge(&clone, &["overlaps"]).stdout).unwrap();
+    assert!(
+        text.contains(
+            "\n2 session branches only on a remote, not read; create local branches to include them"
+        ),
+        "{text}"
+    );
+    let inbox = env.inbox_at(&clone, &["--only"]);
+    assert_eq!(inbox["repositories"][0]["remote_only"], 2);
+    assert_eq!(inbox["repositories"][0]["into"], "origin/main");
+    // With a local branch, the session is read and compared with origin/main.
+    git(
+        &clone,
+        &[
+            "branch",
+            "-q",
+            "forge/ready/session",
+            "origin/forge/ready/session",
+        ],
+    );
+    let inbox = env.inbox_at(&clone, &["--only"]);
+    assert_eq!(kinds(&inbox), ["integrate"]);
+    assert_eq!(inbox["items"][0]["reason"], "finished; not in origin/main");
+    assert_eq!(inbox["repositories"][0]["remote_only"], 1);
+
+    // A linked worktree of a bare repository reads like any checkout.
+    git(
+        &env.root,
+        &["clone", "-q", "--bare", repo.to_str().unwrap(), "bare.git"],
+    );
+    let bare = env.root.join("bare.git");
+    let tree = env.root.join("tree");
+    git(
+        &bare,
+        &["worktree", "add", "-q", tree.to_str().unwrap(), "main"],
+    );
+    let inbox = env.inbox_at(&tree, &["--only"]);
+    assert_eq!(repositories(&inbox), [("tree", "current", "ok")], "{inbox}");
+    assert_eq!(kinds(&inbox), ["integrate"]);
+    assert_eq!(inbox["repositories"][0]["into"], "main");
+}

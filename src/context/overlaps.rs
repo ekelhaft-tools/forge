@@ -1,9 +1,11 @@
-//! Forecast collisions between open sessions from their declared scope.
+//! Forecast collisions between open sessions from their declared scope, and
+//! probe session branches that have not reached the integration target.
 //! Reads committed dispatcher refs only: no lock, no writes, no network.
 
-use super::{Inventory, View, snapshot};
+use super::{Inventory, Summary, View, snapshot};
 use crate::events::{Action, Event};
 use crate::git::{Blobs, EVENT_LIMIT, PLAN_LIMIT, Repo};
+use crate::integration::{self, CLOSED_TASKS, Probe, Report, State};
 use crate::{Result, graph, legacy, model, session};
 use serde::Serialize;
 use serde_json::json;
@@ -14,7 +16,6 @@ use time::format_description::well_known::Rfc3339;
 
 const CLOSED_PHASES: [&str; 3] = ["archived", "aborted", "complete"];
 const CLOSED_WORKFLOW: [&str; 3] = ["merged", "aborted", "archived"];
-const CLOSED_TASKS: [&str; 4] = ["done", "aborted", "dropped", "skipped"];
 /// Finished, not yet integrated work.
 const WAITING: [&str; 2] = ["submitted", "approved"];
 
@@ -83,6 +84,7 @@ pub fn overlaps(
     dir: &Path,
     selected: Option<String>,
     task: Option<String>,
+    into: Option<String>,
     json: bool,
 ) -> Result<()> {
     let Inventory {
@@ -105,6 +107,7 @@ pub fn overlaps(
     let mut selected_tasks = BTreeSet::new();
     let mut open = vec![];
     let mut compared = 0;
+    let mut summaries: Vec<Summary> = vec![];
     for (id, rev) in &refs {
         let view = match snapshot(&repo, &mut blobs, id, rev) {
             Ok(view) => view,
@@ -113,6 +116,7 @@ pub fn overlaps(
                 continue;
             }
         };
+        summaries.push(view.summary.clone());
         if let Some(link) = &view.parent {
             parents.insert(id.clone(), (link.session.clone(), link.task.clone()));
         }
@@ -241,7 +245,16 @@ pub fn overlaps(
             ))
     });
 
-    let text = render(
+    let integration = match Probe::open(&repo, into.as_deref())? {
+        Some(mut probe) => {
+            let all: Vec<&Summary> = summaries.iter().collect();
+            Some(integration::report(&mut probe, &all, selected.as_deref())?)
+        }
+        None => None,
+    };
+    let remote_only = repo.remote_sessions(&refs)?.len();
+
+    let mut text = render(
         compared,
         open.len(),
         &pairs,
@@ -249,15 +262,105 @@ pub fn overlaps(
         &unscoped,
         &incompatible,
     );
+    text.push_str(&render_integration(integration.as_ref(), remote_only));
     let as_of = now.format(&Rfc3339).map_err(|e| e.to_string())?;
     session::emit(
         json,
         json!({"scope":"local_committed_refs","as_of":as_of,"session":selected,"task":task,
         "sessions":compared,"open_tasks":open.len(),"overlaps":pairs,"waiting":waiting,
-        "unscoped":unscoped,"incompatible":incompatible}),
+        "unscoped":unscoped,"incompatible":incompatible,"integration":integration,
+        "remote_only":remote_only}),
         text,
     );
     Ok(())
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// At most three paths, then how many more.
+fn paths(files: &[String]) -> String {
+    let mut shown = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    if files.len() > 3 {
+        shown.push_str(&format!(" (+{} more)", files.len() - 3));
+    }
+    shown
+}
+
+/// `on a and b` for a branch that builds on other unintegrated sessions.
+fn on(branch: &integration::Branch, lead: &str) -> String {
+    if branch.on.is_empty() {
+        String::new()
+    } else {
+        format!("{lead}on {}", branch.on.join(" and "))
+    }
+}
+
+fn render_integration(report: Option<&Report>, remote_only: usize) -> String {
+    let mut text = String::new();
+    match report {
+        None => text.push_str("\nNo integration target found; pass --into REF"),
+        Some(report) => {
+            let conflicts = report
+                .branches
+                .iter()
+                .filter(|b| matches!(b.state, State::Conflict { .. }))
+                .count();
+            text.push_str(&format!(
+                "\nNot in {} @ {}: {} · {} with it · {} · {} integrated",
+                report.into,
+                report.revision.get(..8).unwrap_or(&report.revision),
+                plural(report.branches.len(), "branch", "branches"),
+                plural(conflicts, "conflicts", "conflict"),
+                plural(report.pairs.len(), "colliding pair", "colliding pairs"),
+                report.integrated
+            ));
+            for branch in &report.branches {
+                if let State::Conflict { files } = &branch.state {
+                    let finished = if branch.finished { ", finished" } else { "" };
+                    text.push_str(&format!(
+                        "\nconflict {} ({}{finished}{}) · {}: {}",
+                        branch.session,
+                        branch.phase,
+                        on(branch, ", "),
+                        plural(files.len(), "file", "files"),
+                        paths(files)
+                    ));
+                }
+            }
+            for (label, finished) in [("ready to integrate", true), ("in progress", false)] {
+                let names: Vec<String> = report
+                    .branches
+                    .iter()
+                    .filter(|b| b.state == State::Clean && b.finished == finished)
+                    .map(|b| match on(b, "") {
+                        base if base.is_empty() => b.session.clone(),
+                        base => format!("{} ({base})", b.session),
+                    })
+                    .collect();
+                if !names.is_empty() {
+                    text.push_str(&format!("\n{label}: {}", names.join(", ")));
+                }
+            }
+            for pair in &report.pairs {
+                text.push_str(&format!(
+                    "\n{} then {} · {}: {}",
+                    pair.first,
+                    pair.second,
+                    plural(pair.files.len(), "file", "files"),
+                    paths(&pair.files)
+                ));
+            }
+        }
+    }
+    if remote_only > 0 {
+        text.push_str(&format!(
+            "\n{} only on a remote, not read; create local branches to include them",
+            plural(remote_only, "session branch", "session branches")
+        ));
+    }
+    text
 }
 
 fn collect(view: View, annotated: &BTreeSet<String>, open: &mut Vec<Open>) {

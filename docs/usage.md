@@ -354,9 +354,13 @@ Markdown with `--json`. It does not publish anything.
 ```text
 approve · player/playback · 2026-03-02 · validated plan awaits approval
   forge validate playback
+resolve · player/seek · 2026-03-01 · finished; conflicts with origin/main in 2 files: src/seek.rs
+  forge overlaps seek
+integrate · player/loops · 2026-03-05 · finished; not in origin/main
+  forge overlaps loops
 handoff · shop/checkout · 2026-03-04 · complete; open the pull request
   forge report checkout
-2 waiting · 2 repositories
+4 waiting · 2 repositories
 ```
 
 `inbox` lists, across your local repositories, every session or task that
@@ -385,31 +389,63 @@ there now) or `error` (see its `error` field); only `ok` repositories are read.
 | `approve` | approve a validated plan or a published native plan | `validate SESSION`, `status SESSION` |
 | `acknowledge_warnings` | read the warnings, then approve with `--ack-warnings` | `validate SESSION` |
 | `choose_direction` | pick an option from the committed brainstorm | `artifact show SESSION brainstorm` |
-| `resolve` | clear a hold, blocker, failed validation or unreadable session, or an uncommitted or unreadable dispatcher checkout | `next SESSION`, `status SESSION`, `validate SESSION` |
+| `resolve` | clear a hold, blocker, failed validation or unreadable session, or an uncommitted or unreadable dispatcher checkout; or bring a finished branch up to date where it conflicts with the integration target | `next SESSION`, `status SESSION`, `validate SESSION`, `overlaps SESSION` |
 | `resume` | resume a paused session | `status SESSION` |
 | `revalidate` | validate again after the plan changed | `validate SESSION` |
 | `changes_requested` | follow up on changes a reviewer requested for a task | `context SESSION --task ID` |
-| `integrate` | integrate reviewed and verified work of a native session | `next SESSION --task ID` |
+| `integrate` | integrate reviewed and verified work of a native session, or merge a finished session branch that is not in the integration target | `next SESSION --task ID`, `overlaps SESSION` |
 | `handoff` | open the pull request of a complete Markdown session, or hand off and archive a native one | `report SESSION` |
 
 Items are ordered by this table, then by the oldest dispatcher commit. Work
 that waits on an agent is not listed: research, an unvalidated plan, a native
-draft, and claimed, submitted or delegated tasks. Archived and aborted
-sessions are not listed either. Historical records (legacy plans, unbound
-validation reports that `validate --apply` did not write, legacy executing or
-merged sessions) only add to the repository's `historical` count. A Markdown
-session whose pull request handoff is recorded gets no `handoff` item, since
-execution archives it; a hold, blocker or uncommitted dispatcher change still
-shows as `resolve`.
+draft, and claimed, submitted or delegated tasks. Aborted sessions are not
+listed either. Historical records (legacy plans, unbound validation reports
+that `validate --apply` did not write, legacy executing or merged sessions)
+only add to the repository's `historical` count once their branch is in the
+integration target. A Markdown session whose pull request handoff is
+recorded gets no `handoff` item, since execution archives it; a hold, blocker
+or uncommitted dispatcher change still shows as `resolve`.
+
+A finished session is one whose work is done: phase `complete` or `archived`,
+a Markdown status of complete or merged, or every task `done`, `aborted`,
+`dropped` or `skipped` with at least one `done`. When a finished session's
+branch is not in the integration target, `inbox` lists it as `integrate`, or
+as `resolve` when merging it into the target would conflict; the reason names
+the first conflicting file, and `builds on SESSION` when the branch contains
+another session branch that is not in the target either, as a stacked pull
+request does. Integrate that one first, or compare with it via
+`overlaps SESSION --into forge/BASE/session`. This holds for legacy Markdown sessions too,
+archived ones included: a pull request may still be open. A legacy session
+with open tasks whose branch is not in the target is open work: it is not
+historical and gets the dispatcher check, and `overlaps` shows its
+conflicts. A branch that was squash-merged and then changed again on the
+target cannot be told apart from new work: delete such a branch once you
+know its work landed.
+
+The integration target is the remote default branch (`origin/HEAD`), else
+`origin/main`, `origin/master`, `main` or `master`, as the refs stand after
+your last fetch. Work merged into the local branch of the same name but not
+pushed yet counts as integrated. A branch counts as integrated when the target
+contains it, or when merging it would change nothing but its own
+`.forge/sessions/SESSION/` records, as after a squash merge or a later status
+commit. Each repository reports its target as `into` (null when there is
+none, which keeps the behaviour of FORGE 0.4.0) and, as `remote_only`, the
+number of `forge/<session>/session` branches that exist only as
+remote-tracking refs: they are not read, and text output says so. Create a
+local branch to include one.
 
 `inbox` reads committed `forge/<session>/session` refs, as `status` does
 (`"scope":"local_committed_refs"`). Its one live check asks whether an open
 session's registered dispatcher checkout has uncommitted changes. Task
 checkouts are never opened. Dates are committer dates; there is no clock, so
 the same refs give the same output. The command is read-only: it takes no
-lock, writes no file, refreshes no Git index and makes no network call. It
-exits 0 whenever it runs, with or without items and with unavailable
-repositories; only a command error such as a non-Git `--repo` fails.
+lock, writes no file, refreshes no Git index and makes no network call. Probe
+merges run with `git merge-tree` in a temporary object store: the repository
+gains no refs and no objects, though Git may refresh the timestamp of an
+object it already has. It exits 0 whenever it runs, with or without items and
+with unavailable repositories; only a command error such as a non-Git
+`--repo` fails. A linked worktree of a bare repository is read like any other
+checkout.
 
 ### Token usage and cost
 
@@ -481,6 +517,7 @@ means the local dispatcher ref was absent. `archived_path`, `locked` and
 "$F" overlaps --json
 "$F" -C ../player overlaps playback --json
 "$F" -C ../player overlaps playback --task T2 --json
+"$F" overlaps --into origin/release
 ```
 
 `overlaps [SESSION] [--task ID]` compares the declared scope of open work
@@ -503,6 +540,30 @@ invisible, rewritten dispatcher history resets it, and an undatable entry
 keeps a null age. `SESSION` limits pairs and waiting work to that session
 and puts it on the left; `--task` narrows further. Owned paths are a
 forecast; `diff` shows what a task actually changed.
+
+```text
+Not in origin/main @ e438e4c3: 4 branches · 1 conflicts with it · 1 colliding pair · 51 integrated
+conflict seek (executing, finished) · 2 files: src/seek.rs, README.md
+ready to integrate: loops, sync (on waveform)
+in progress: waveform
+loops then sync · 1 file: src/deck.rs
+```
+
+`integration` probes every session branch that was not aborted, in any
+phase, against the integration target `inbox` uses, or `--into REF`. It
+counts the branches already `integrated` and lists the rest in `branches`,
+each with `phase`, `finished`, `on` and `state`: `clean`, or `conflict` with
+the conflicting `files`. `on` names the nearest other branches in this list
+that the branch contains, so a stacked branch shows what must land before
+it; a conflict it inherits from them shows on both. `pairs` lists two finished, clean branches where the
+second conflicts once the first has landed on the target, with the
+conflicting `files`; branches that touch no common path are not merged at
+all. A branch that already conflicts with the target is not paired: bring
+it up to date first, and its pairs follow. `SESSION` limits branches and
+pairs to that session. The probe uses committed refs as they stand, without
+a fetch; merges run in a temporary object store as for `inbox`.
+`remote_only` counts session branches that exist only as remote-tracking
+refs. `integration` is null when no target is found.
 
 ## Migrate a legacy session
 

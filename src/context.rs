@@ -44,7 +44,7 @@ pub enum Query {
 
 const CONTEXT_BYTES: usize = 12 * 1024;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Summary {
     pub(crate) session: String,
     pub(crate) revision: String,

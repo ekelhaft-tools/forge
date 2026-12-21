@@ -1,6 +1,6 @@
 use crate::{Result, model};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -95,9 +95,124 @@ pub fn oid(value: &str) -> Result<()> {
     }
 }
 
+/// The branch finished session branches are expected to land on.
+pub struct Target {
+    /// As named, such as `origin/main`.
+    pub name: String,
+    pub revision: String,
+    /// The local branch of the same name when it differs from a remote
+    /// target: work merged there but not yet pushed counts as integrated.
+    pub local: Option<String>,
+}
+
+/// The outcome of merging two commits in a [`Scratch`] store.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Merge {
+    /// The merged tree.
+    Clean(String),
+    /// The paths with conflicts, in Git's order.
+    Conflict(Vec<String>),
+}
+
+/// A disposable object store layered over the repository's objects. Merges
+/// and commits written here never reach the repository: no refs, no objects.
+pub struct Scratch {
+    root: PathBuf,
+    objects: std::ffi::OsString,
+    tmp: tempfile::TempDir,
+}
+
+impl Scratch {
+    fn command(&self) -> Command {
+        let mut cmd = git(&self.root);
+        cmd.env("GIT_OBJECT_DIRECTORY", self.tmp.path())
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.objects);
+        cmd
+    }
+
+    pub fn run(&self, args: &[&str]) -> Result<String> {
+        run(&mut self.command(), args)
+    }
+
+    /// `git merge-tree --write-tree` of two commits; Git 2.38 or later.
+    pub fn merge(&self, ours: &str, theirs: &str) -> Result<Merge> {
+        oid(ours)?;
+        oid(theirs)?;
+        let out = self
+            .command()
+            .args([
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                "-z",
+                ours,
+                theirs,
+            ])
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        let raw = String::from_utf8(out.stdout).map_err(|_| "git merge-tree: non-UTF-8 data")?;
+        let mut fields = raw.split_terminator('\0');
+        let tree = fields.next().unwrap_or_default();
+        match out.status.code() {
+            Some(0) => {
+                oid(tree)?;
+                Ok(Merge::Clean(tree.into()))
+            }
+            Some(1) => {
+                let mut paths: Vec<String> = fields.map(String::from).collect();
+                paths.dedup();
+                Ok(Merge::Conflict(paths))
+            }
+            _ => Err(format!(
+                "git merge-tree: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+        }
+    }
+
+    /// A fixed, unsigned commit of `tree` on two parents, for a follow-up merge.
+    pub fn commit(&self, tree: &str, parents: [&str; 2]) -> Result<String> {
+        oid(tree)?;
+        let mut cmd = self.command();
+        for (name, value) in [
+            ("GIT_AUTHOR_NAME", "forge"),
+            ("GIT_AUTHOR_EMAIL", "forge@localhost"),
+            ("GIT_AUTHOR_DATE", "@0 +0000"),
+            ("GIT_COMMITTER_NAME", "forge"),
+            ("GIT_COMMITTER_EMAIL", "forge@localhost"),
+            ("GIT_COMMITTER_DATE", "@0 +0000"),
+        ] {
+            cmd.env(name, value);
+        }
+        // A configured commit.gpgSign would otherwise ask for the signing key.
+        let commit = run(
+            &mut cmd,
+            &[
+                "commit-tree",
+                "--no-gpg-sign",
+                tree,
+                "-p",
+                parents[0],
+                "-p",
+                parents[1],
+                "-m",
+                "forge probe",
+            ],
+        )?;
+        let commit = commit.trim();
+        oid(commit)?;
+        Ok(commit.into())
+    }
+}
+
 #[derive(Serialize)]
 pub struct Worktree {
     pub path: String,
+    /// The bare repository itself, listed first when a bare repository has
+    /// linked worktrees. It has no checkout.
+    #[serde(skip)]
+    pub bare: bool,
     pub branch: Option<String>,
     pub revision: Option<String>,
     pub locked: bool,
@@ -255,6 +370,79 @@ impl Repo {
         Ok(tree.into())
     }
 
+    /// A disposable object store over this repository's objects.
+    pub fn scratch(&self) -> Result<Scratch> {
+        let objects =
+            std::env::join_paths([self.common()?.join("objects")]).map_err(|e| e.to_string())?;
+        Ok(Scratch {
+            root: self.root.clone(),
+            objects,
+            tmp: tempfile::tempdir().map_err(|e| e.to_string())?,
+        })
+    }
+
+    /// Session IDs whose branch exists only as a remote-tracking ref, such as
+    /// `origin/forge/ID/session` without a local `forge/ID/session`.
+    pub fn remote_sessions(&self, local: &BTreeMap<String, String>) -> Result<BTreeSet<String>> {
+        let raw = self.run(&[
+            "for-each-ref",
+            "--format=%(refname:strip=3)",
+            "refs/remotes/*/forge/*/session",
+        ])?;
+        Ok(raw
+            .lines()
+            .filter_map(|branch| match branch_session(branch) {
+                Some((id, None)) if !local.contains_key(id) => Some(id.to_owned()),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// Resolve a ref to `(name, commit)` when it exists.
+    fn find(&self, name: &str) -> Option<(String, String)> {
+        self.rev(name).ok().map(|rev| (name.to_owned(), rev))
+    }
+
+    /// Where finished session branches are expected to land: `into` when
+    /// given, else the remote default branch, else a local main or master.
+    pub fn integration_target(&self, into: Option<&str>) -> Result<Option<Target>> {
+        if let Some(name) = into {
+            let revision = self
+                .rev(name)
+                .map_err(|_| format!("--into {name}: no such commit"))?;
+            return Ok(Some(Target {
+                name: name.to_owned(),
+                revision,
+                local: None,
+            }));
+        }
+        let remote_head = self
+            .run(&[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ])
+            .ok()
+            .map(|name| name.trim().to_owned());
+        let found = remote_head
+            .iter()
+            .map(String::as_str)
+            .chain(["origin/main", "origin/master", "main", "master"])
+            .find_map(|name| self.find(name));
+        Ok(found.map(|(name, revision)| {
+            let local = name
+                .strip_prefix("origin/")
+                .and_then(|branch| self.rev(&format!("refs/heads/{branch}")).ok())
+                .filter(|local| *local != revision);
+            Target {
+                name,
+                revision,
+                local,
+            }
+        }))
+    }
+
     pub fn root(dir: &Path) -> Result<PathBuf> {
         let path = output(dir, &["rev-parse", "--show-toplevel"])?;
         Ok(PathBuf::from(path.trim_end_matches('\n')))
@@ -343,6 +531,7 @@ impl Repo {
             };
             result.push(Worktree {
                 path: path.into(),
+                bare: block.split('\0').any(|s| s == "bare"),
                 archived_path: path.split('/').any(|p| p == "archived"),
                 branch: branch.map(String::from),
                 revision: field("HEAD ").map(String::from),
