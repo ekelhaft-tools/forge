@@ -522,10 +522,17 @@ fn install_reopens_adapted_global_files_when_the_verified_binary_moves() {
         file.to_str().unwrap(),
     ]);
     repo.run(&["install", "codex", "--global", "--check"]);
-    let next = repo
-        .root
-        .with_file_name(format!("new-forge{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_forge"), &next).unwrap();
+    // A hard link gives the binary a second path without writing a file. A copy
+    // would be open for writing in this process, and a child that a parallel
+    // test forks meanwhile keeps that descriptor until its exec, so Linux
+    // refuses to run the copy (ETXTBSY). A link has to stay on the binary's
+    // file system, which the temporary directory may not be on.
+    let exe = Path::new(env!("CARGO_BIN_EXE_forge"));
+    let moved = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+    let next = moved
+        .path()
+        .join(format!("new-forge{}", std::env::consts::EXE_SUFFIX));
+    fs::hard_link(exe, &next).unwrap();
     let out = Command::new(&next)
         .current_dir(&repo.root)
         .env("HOME", &home)
