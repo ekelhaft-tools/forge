@@ -2244,6 +2244,21 @@ fn an_approval_records_no_reason_with_a_finding() {
 }
 
 #[test]
+fn a_split_by_a_listed_name_creates_no_child() {
+    let env = Env::new();
+    env.approved();
+    env.json(&["add"], &format!("{NAME}\n"), true);
+    let refs = || git(&env.repo.root, &["for-each-ref"]);
+    let before = refs();
+    let split = ["task", "split", "demo", "T1", "--into", "child", "--by"];
+    let named = [&split[..], &[NAME]].concat();
+    env.refused_twice(&named, "field:by: private-name; reword it");
+    assert_eq!(refs(), before);
+    // The same child name is still free.
+    env.repo.run(&[&split[..], &["author", "--apply"]].concat());
+}
+
+#[test]
 fn a_delegated_task_is_refused_for_what_it_is() {
     let env = Env::new();
     env.approved();

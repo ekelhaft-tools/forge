@@ -5,6 +5,8 @@ use crate::{
     git::{Blobs, PLAN_LIMIT, Repo},
     model::{self, Parent, Plan},
     placement::{self, Placement},
+    plugins,
+    secrets::Scanner,
     session,
 };
 use clap::{Args, Subcommand};
@@ -177,6 +179,8 @@ fn prepare(
     };
     if let Some(by) = &opts.by {
         model::id(by)?;
+        // The event is scanned too, but only after the child exists.
+        Scanner::open(&plugins::roots(repo)?)?.fields(&[("by", by)])?;
     } else if opts.apply {
         return Err("split --apply requires --by".into());
     }
