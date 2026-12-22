@@ -265,6 +265,23 @@ forge execute SESSION --config forge.toml \
   --by worker --apply --json</pre></div>
         </div>
         <p>The command runs in the task's own checkout, on the submitted revision. Exit code 0 passes; anything else sends the task back to its author. It is a program with fixed arguments, not a shell line. A plan only names a check; which command runs is decided in your file alone.</p>
+        <h3>Secrets stay out</h3>
+        <p>What a session commits travels with its branch. FORGE therefore scans submitted changes, session files and notes before it records them, without any setup. A finding stops the command. It names the place and the rule, never the text:</p>
+        <div class="code doc"><div class="code-bar"><span>forge execute</span><span>refused reply</span></div><pre>the secret scan found config/dev.toml:3: github-token; remove it,
+or allow it with `forge secrets allow --task T1`</pre></div>
+        <div class="code"><pre data-copy><i># look again in the session's checkout; without T1, the whole session</i>
+forge secrets check SESSION T1
+<i># a harmless example: copy the rule and the place, give a reason</i>
+forge secrets allow SESSION RULE PLACE --task T1 \
+  --by NAME --reason TEXT
+<i># private names: type one per line, then Ctrl-D</i>
+forge secrets add</pre></div>
+        <ul class="rules">
+          <li><strong>Your private names count too.</strong> Hosts, customers and other projects have no typical shape, so you list them yourself. The list stays in your home directory as keyed hashes, and even FORGE cannot show the names again.</li>
+          <li><strong>Exceptions are on record.</strong> A false positive needs a reason, and after the approval only the approver can allow it. The session keeps the reason, never the text.</li>
+          <li><strong>There is no off switch.</strong> Before the pull request, FORGE scans the whole session again, commit by commit. A secret that a later commit removed is still found.</li>
+          <li><strong>It catches mistakes, not intent.</strong> The built-in rules are few and precise. For more, run a full scanner such as gitleaks as your check; <a href="https://github.com/ekelhaft-tools/forge/blob/main/docs/usage.md#secret-scan">the manual</a> has the command and the limits.</li>
+        </ul>
       </section>
 
       <section class="chapter" data-reveal id="review" aria-labelledby="review-title">
@@ -444,6 +461,7 @@ forge migrate SESSION --apply --revision COMMIT --worktree PATH</pre></div>
           <details><summary>My shell runs a different <code>forge</code>.</summary><p>Other tools ship a <code>forge</code> command too. Set <code>FORGE_BIN</code> to the absolute path of FORGE; the installed entries use it before anything on <code>PATH</code>.</p></details>
           <details><summary>macOS or Windows warns when I start it.</summary><p>The binaries carry no publisher signature. Check the SHA-256 against this site and the signed tag first. The <a href="/ai-install.txt">install guide</a> explains how to allow the file afterwards, and it never turns protections off.</p></details>
           <details><summary>Execute says <code>blocked</code> or <code>waiting</code>.</summary><p><code>waiting</code> means someone has to answer a request, for example a review. <code>blocked</code> lists its blockers; run <code>forge reconcile</code> to see what drifted, fix it and run the same execute command again. Git is the checkpoint.</p></details>
+          <details><summary>The secret scan found something.</summary><p>Remove the text and run the same command again. A secret in a commit counts as leaked: replace it where it is used, then rewrite the commit if it was not submitted yet. A false positive you can allow with a reason. <a href="#checks">How the scan works</a></p></details>
           <details><summary>Where are my task worktrees?</summary><p>Under <code>~/.forge/worktrees</code>, in one folder per repository, session, batch and task. They stay after integration. <code>forge retire SESSION</code> previews moving finished ones into <code>archived/</code> and only moves them with <code>--apply</code>.</p></details>
           <details><summary>My provider's notes do not show up.</summary><p>Run <code>forge plugins</code> in the repository. It shows whether the provider applies there and how its last call went. In a shallow clone, run <code>git fetch --unshallow</code> first: its root commits differ from those of the full clone.</p></details>
           <details><summary>Can FORGE delete my work?</summary><p>No. Aborting a session records why and keeps every branch and worktree. Retiring moves checkouts, it never deletes branches.</p></details>
