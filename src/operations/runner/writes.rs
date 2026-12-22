@@ -6,6 +6,7 @@ use crate::{
     events::{Action, State},
     graph,
     plugins::{self, Wanted},
+    secrets::Scanner,
 };
 
 /// Never stage the checkout as a whole. A failed operation leaves its changes
@@ -163,23 +164,23 @@ pub(super) fn answer(
             if state.cross_family() && family.is_none() {
                 return Err("cross-family review requires the implementer's family".into());
             }
+            // The scan first: other errors can name a path that has a finding.
+            session::scan_task(repo, state, &task)?;
             let changes = checkout.scoped_changes(Some(spec))?;
             if !changes.is_empty() {
-                commit(
-                    &checkout,
-                    &live,
-                    &changes,
-                    &format!(
-                        "{}: {} (forge: {id}/{task})",
-                        if spec.kind == "implementation" {
-                            "feat"
-                        } else {
-                            &spec.kind
-                        },
-                        spec.title
-                    ),
-                    false,
-                )?;
+                let kind = match spec.kind.as_str() {
+                    "implementation" => "feat",
+                    kind => kind,
+                };
+                let mut message = format!("{kind}: {} (forge: {id}/{task})", spec.title);
+                // The plan can have an allowed finding, the commit cannot.
+                let scanner = Scanner::open(&plugins::roots(repo)?)?;
+                if !scanner.matches(&message).is_empty() {
+                    message = format!("{kind}: complete {task} (forge: {id}/{task})");
+                }
+                commit(&checkout, &live, &changes, &message, false)?;
+                // The message is new, and a Git hook can change the content.
+                session::scan_task(repo, state, &task)?;
             }
             checkout.clean()?;
             let (revision, _) = session::submission(repo, state, &task)?;

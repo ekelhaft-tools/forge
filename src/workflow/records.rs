@@ -3,7 +3,9 @@ use crate::{
     Result,
     events::{Action, State},
     git::{self, Repo},
-    legacy, model, session,
+    legacy, model, plugins,
+    secrets::Scanner,
+    session,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -93,6 +95,8 @@ fn abort_note(
 pub fn abort(repo: &Repo, c: &crate::Control, json: bool) -> Result<()> {
     let id = &c.session;
     let dir = session::local_dir(repo, id, false)?;
+    // This writes `aborted.md` without an event.
+    Scanner::open(&plugins::roots(repo)?)?.fields(&[("by", &c.by), ("reason", &c.reason)])?;
     let status = read(&dir, "status.md")?;
     let plan = read(&dir, "plan.md")?;
     let phase = if status.is_some() {

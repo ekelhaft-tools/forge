@@ -10,8 +10,9 @@ use super::{
 };
 use crate::events::{Decision, Outcome, cross_family_approval, resolve_family};
 use crate::plugins::{self, Delivery, Emitted, PacketBudget, Purpose, TaskRef};
+use crate::secrets::Scanner;
 use crate::usage::Usage;
-use hooks::Config;
+use hooks::{Config, Logged};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -107,6 +108,35 @@ impl Reply {
                 .map_err(|e| format!("reply {}: {e}", reply.request_id))?;
         }
         Ok(replies)
+    }
+
+    /// The texts that an event gets from this reply, by field. The plan of a
+    /// split is scanned as the file it becomes.
+    fn texts<'a>(&'a self, owner: Option<&'a str>) -> Vec<(&'static str, &'a str)> {
+        let mut texts = vec![("model", self.model.as_deref())];
+        match &self.answer {
+            Answer::Handoff { by, pr, bypass } => texts.extend([
+                ("by", Some(&**by)),
+                ("pr", pr.as_deref()),
+                ("bypass", bypass.as_deref()),
+            ]),
+            Answer::Implemented { family } => {
+                texts.extend([("by", owner), ("family", family.as_deref())]);
+            }
+            Answer::Split { .. } => texts.push(("by", owner)),
+            Answer::Reviewed {
+                by, note, family, ..
+            } => texts.extend([
+                ("by", Some(&**by)),
+                ("note", Some(note)),
+                ("family", family.as_deref()),
+            ]),
+            Answer::Verified { receipt, .. } => texts.push(("receipt", Some(receipt))),
+        }
+        texts
+            .into_iter()
+            .filter_map(|(name, text)| Some((name, text?)))
+            .collect()
     }
 
     /// The caller owns concurrency. Validate a whole batch against the same
@@ -296,7 +326,7 @@ enum Step {
         session: String,
     },
     Check {
-        packet: Request,
+        packet: Box<Request>,
     },
 }
 
@@ -409,15 +439,25 @@ impl Pass {
                         ),
                     );
                 }
-                "complete" if state.workflow.as_ref().is_some_and(|w| !w.handed_off) => {
-                    self.requests.push(Request::new("handoff",&id,None,&view.head,json!({
-                        "branch":view.repo.branch,"digest":state.digest,
-                        "plan":format!("{}/plan.md",session::prefix(&id)),
-                        "requirement":"PR or draft against the default branch, or explicitly requested bypass"
-                    })));
-                }
                 "complete" => {
-                    self.next.get_or_insert(Step::Archive { session: id });
+                    let approved = state.workflow.as_ref();
+                    let handoff = approved.is_some_and(|w| !w.handed_off);
+                    if !handoff && self.next.is_some() {
+                        continue;
+                    }
+                    // Next, the branch leaves this computer or the session ends.
+                    let base = approved.map(|w| w.base.as_str());
+                    if let Err(e) = session::scan_history(view.repo, state, base) {
+                        self.blockers.insert(id, e);
+                    } else if handoff {
+                        self.requests.push(Request::new("handoff",&id,None,&view.head,json!({
+                            "branch":view.repo.branch,"digest":state.digest,
+                            "plan":format!("{}/plan.md",session::prefix(&id)),
+                            "requirement":"PR or draft against the default branch, or explicitly requested bypass"
+                        })));
+                    } else {
+                        self.next = Some(Step::Archive { session: id });
+                    }
                 }
                 "active" => {
                     let start = self.requests.len();
@@ -604,6 +644,7 @@ impl Pass {
         };
         let packet = Request::new(kind, &state.session, Some(task), &head, context);
         if automatic {
+            let packet = Box::new(packet);
             self.next.get_or_insert(Step::Check { packet });
         } else {
             self.requests.push(packet);
@@ -654,6 +695,11 @@ pub(crate) fn require_owned_edit(repo: &Repo, session: &str, file: &str) -> Resu
 }
 
 pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
+    run(repo, opts, json).map_err(|e| session::conceal(repo, e))
+}
+
+/// Take steps until one needs an answer.
+fn run(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
     let root = opts
         .session
         .as_deref()
@@ -665,9 +711,18 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
     }
     let config = Config::load(opts.config.as_deref())?;
     let mut incoming = opts.reply.as_deref().map(Reply::read).transpose()?;
+    if let Some(replies) = &incoming {
+        // An event is scanned too, but some replies write to Git before it.
+        let scanner = Scanner::open(&plugins::roots(repo)?)?;
+        for reply in replies {
+            scanner
+                .fields(&reply.texts(opts.by.as_deref()))
+                .map_err(|e| format!("reply {}: {e}", reply.request_id))?;
+        }
+    }
     let mut replies = VecDeque::new();
     let _run = opts.apply.then(|| session::run_lock(repo)).transpose()?;
-    let mut checked = None;
+    let mut checked: Option<(String, Answer, Logged)> = None;
     let mut steps = vec![];
     loop {
         let lock = opts.apply.then(|| session::lock(repo)).transpose()?;
@@ -746,7 +801,7 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
             steps.push(json!({"action":req.request,"session":req.session,"task":req.task}));
             continue;
         }
-        if let Some((id, answer)) = checked.take() {
+        if let Some((id, answer, log)) = checked.take() {
             let Some(Step::Check { packet }) = &pass.next else {
                 return Err("state changed during check; result discarded".into());
             };
@@ -755,7 +810,9 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
             }
             // Configured checks run without a model and report no usage.
             writes::answer(&graph, &trees, packet, answer, Report::default(), &opts)?;
-            steps.push(json!({"action":"verify","session":packet.session,"task":packet.task,"check":packet.context["check"]}));
+            let mut step = json!({"action":"verify","session":packet.session,"task":packet.task,"check":packet.context["check"]});
+            log.attach(&mut step);
+            steps.push(step);
             continue;
         }
         if opts.apply
@@ -765,8 +822,13 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
                 // Checks may run for minutes. Allow pause/abort while they run,
                 // then re-establish the complete binding under a fresh lock.
                 drop(lock);
-                let answer = config.check(repo, &packet)?;
-                checked = Some((packet.request_id, answer));
+                let (answer, log) = config.check(repo, &packet)?;
+                // Say at once what is in the log. A recorded check does not
+                // run again, and a later step can fail or be interrupted.
+                let mut row = json!({"check": packet.context["check"]});
+                log.attach(&mut row);
+                eprint!("{}", Logged::text(&row));
+                checked = Some((packet.request_id, answer, log));
                 continue;
             }
             if let Err(e) = writes::execute(&graph, &trees, &step, &opts) {
@@ -809,6 +871,9 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
             }
         }
         drop(lock);
+        if !pass.blockers.is_empty() {
+            session::conceal_all(repo, pass.blockers.values_mut());
+        }
         // Providers run once per command, on the packets it emits, without
         // holding the writer lock.
         if let Some(node) = graph.nodes.get(root) {

@@ -2,7 +2,7 @@
 use crate::{
     Result,
     events::State,
-    git::{self, Blobs, PLAN_LIMIT, Repo},
+    git::{Blobs, PLAN_LIMIT, Repo},
     model,
     placement::Placement,
     session,
@@ -228,6 +228,10 @@ enum Operation {
 }
 
 pub fn plan(repo: &Repo, cmd: PlanCommand, json: bool) -> Result<()> {
+    plan_command(repo, cmd, json).map_err(|e| session::conceal(repo, e))
+}
+
+fn plan_command(repo: &Repo, cmd: PlanCommand, json: bool) -> Result<()> {
     use PlanCommand::*;
     match cmd {
         Show { session: id } => {
@@ -278,6 +282,10 @@ pub fn plan(repo: &Repo, cmd: PlanCommand, json: bool) -> Result<()> {
 }
 
 pub fn task(repo: &Repo, cmd: TaskCommand, json: bool) -> Result<()> {
+    task_command(repo, cmd, json).map_err(|e| session::conceal(repo, e))
+}
+
+fn task_command(repo: &Repo, cmd: TaskCommand, json: bool) -> Result<()> {
     use TaskCommand::*;
     let add = matches!(cmd, Add(_));
     let (id, name, write, fields) = match &cmd {
@@ -436,6 +444,9 @@ fn edit(
     if after == before {
         return Err("no changes to draft".into());
     }
+    if keep {
+        session::scan_file(repo, id, "plan.toml", &after)?;
+    }
     let next = if keep {
         let candidate = State::draft(id, &after)?;
         if candidate.plan.parent.is_some() {
@@ -456,7 +467,7 @@ fn edit(
         }
         None
     };
-    let diff = git::draft_diff(&before, &after)?;
+    let diff = session::difference(repo, id, "plan.toml", &before, &after)?;
     if write.apply {
         if let Some((place, path, head)) = &new_dispatcher {
             place.prepare(path.parent().ok_or("missing session directory")?)?;

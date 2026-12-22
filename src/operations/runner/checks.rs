@@ -224,6 +224,8 @@ pub fn checks(dir: &Path, opts: Checks, json: bool) -> Result<bool> {
     };
     unchanged()?;
     let mut runs = Vec::new();
+    // The manifest and its receipt say nothing about findings.
+    let mut shown = Vec::new();
     let mut passed = true;
     for group in selected.chunk_by(|a, b| a.number + 1 == b.number && a.language == b.language) {
         let language = group[0].language;
@@ -255,11 +257,17 @@ pub fn checks(dir: &Path, opts: Checks, json: bool) -> Result<bool> {
             .env("FORGE_SESSION", id)
             .env("FORGE_TASK", opts.task.as_deref().unwrap_or_default())
             .env("FORGE_CHECK", "checks");
-        let (exit, log) = hooks::logged(&checkout, &mut cmd, language)?;
+        let logged = hooks::logged(&checkout, &mut cmd, language)?;
+        let (exit, log) = (logged.code, logged.digest);
         unchanged()?;
         let ids = group.iter().map(|b| b.number).collect::<Vec<_>>();
         text.push_str(&format!("{ids:?} · exit {exit} · log {log}\n"));
-        runs.push(json!({"blocks":ids,"language":language,"exit":exit,"log":log.to_string()}));
+        let run = json!({"blocks":ids,"language":language,"exit":exit,"log":log.to_string()});
+        let mut row = run.clone();
+        logged.attach(&mut row);
+        text.push_str(&hooks::Logged::text(&row));
+        runs.push(run);
+        shown.push(row);
         if exit != 0 {
             passed = false;
             break;
@@ -282,7 +290,7 @@ pub fn checks(dir: &Path, opts: Checks, json: bool) -> Result<bool> {
     }
     let receipt = format!("checks:{digest}:runs:{key}");
     result["outcome"] = json!(outcome);
-    result["runs"] = json!(runs);
+    result["runs"] = json!(shown);
     result["receipt"] = json!(receipt);
     if let Some(request_id) = request_id {
         result["reply"] = json!({"request_id":request_id,"result":"verified","outcome":outcome,"receipt":receipt});

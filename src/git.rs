@@ -34,6 +34,9 @@ fn git(path: &Path) -> Command {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // Grafts would hide commits as well. Git says nothing about a file
+        // that cannot exist, while it warns of every other one.
+        .env("GIT_GRAFT_FILE", "/dev/null/grafts")
         .env("GIT_TERMINAL_PROMPT", "0");
     for key in [
         "GIT_DIR",
@@ -114,6 +117,87 @@ pub enum Merge {
     Conflict(Vec<String>),
 }
 
+/// A path that a commit adds or changes, with the object IDs of its content
+/// before and after. A submodule has a path, but no content.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    /// Nothing was at this path before.
+    pub added: bool,
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+/// Parse `git diff-tree --raw -z`: a commit ID, then its changes. A diff of
+/// two trees has no ID. Paths that are not UTF-8 keep their readable part.
+fn changes(raw: &[u8]) -> Result<Vec<(String, Vec<Change>)>> {
+    let mut out: Vec<(String, Vec<Change>)> = vec![];
+    let mut fields = raw.split(|c| *c == 0).map(String::from_utf8_lossy);
+    while let Some(field) = fields.next() {
+        let Some(entry) = field.strip_prefix(':') else {
+            if !field.is_empty() {
+                oid(&field)?;
+                out.push((field.into_owned(), vec![]));
+            }
+            continue;
+        };
+        let path = fields.next().ok_or("invalid Git diff")?.into_owned();
+        let [old_mode, mode, old, new, _] = entry.split(' ').collect::<Vec<_>>()[..] else {
+            return Err("invalid Git diff".into());
+        };
+        // `160000` is a submodule, `000000` a side without the file.
+        let content =
+            |mode: &str, id: &str| (!matches!(mode, "000000" | "160000")).then(|| id.to_owned());
+        if out.is_empty() {
+            out.push((String::new(), vec![]));
+        }
+        if mode != "000000"
+            && let Some((_, changes)) = out.last_mut()
+        {
+            changes.push(Change {
+                path,
+                added: old_mode == "000000",
+                old: content(old_mode, old),
+                new: content(mode, new),
+            });
+        }
+    }
+    Ok(out)
+}
+
+const RAW_DIFF: [&str; 6] = [
+    "diff-tree",
+    "-r",
+    "-z",
+    "--raw",
+    "--no-abbrev",
+    "--no-renames",
+];
+
+/// A temporary directory that only its owner can read: it can hold content
+/// from files with narrow permissions.
+fn private_dir() -> Result<tempfile::TempDir> {
+    let mut dir = tempfile::Builder::new();
+    #[cfg(unix)]
+    dir.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    dir.tempdir().map_err(|e| e.to_string())
+}
+
+/// Copy a Git index with its time. Git compares the content of a file only
+/// when the file is not older than the index, so a copy that looks newer
+/// would hide a change made right after the last `git add`.
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    // The time first: when Git replaces the index in between, the copy only
+    // looks older, and Git compares more.
+    let time = match std::fs::metadata(from) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        meta => meta?.modified()?,
+    };
+    std::fs::copy(from, to)?;
+    let copy = std::fs::File::options().write(true).open(to)?;
+    copy.set_modified(time)
+}
+
 /// A disposable object store layered over the repository's objects. Merges
 /// and commits written here never reach the repository: no refs, no objects.
 pub struct Scratch {
@@ -132,6 +216,120 @@ impl Scratch {
 
     pub fn run(&self, args: &[&str]) -> Result<String> {
         run(&mut self.command(), args)
+    }
+
+    /// The trees that a commit in the checkout can have: of what is staged,
+    /// then of every change. They are written through an index of their own,
+    /// so the checkout's index stays as it is. `records` is a directory that
+    /// FORGE commits although Git may ignore it.
+    pub fn stage(&self, records: Option<&str>) -> Result<Vec<String>> {
+        let index = self.tmp.path().join("index");
+        let live = self.run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
+        // A copy keeps what Git knows about unchanged files.
+        copy_index(Path::new(live.trim_end_matches('\n')), &index).map_err(|e| e.to_string())?;
+        let git = |args: &[&str]| {
+            let mut cmd = self.command();
+            // A split index would write its shared part to the repository.
+            cmd.env("GIT_INDEX_FILE", &index)
+                .args(["-c", "core.splitIndex=false"]);
+            run(&mut cmd, args)
+        };
+        let mut trees = vec![];
+        // Git commits no index with unmerged files.
+        if git(&["ls-files", "--unmerged"])?.is_empty() {
+            trees.push(git(&["write-tree"])?.trim().to_owned());
+        }
+        // Git's own message names files, and a name can be the finding.
+        let failed = "Git cannot stage the changes in this checkout; see `git add -A -n`";
+        git(&["add", "-A", "--", "."]).map_err(|_| failed)?;
+        if let Some(records) = records.filter(|dir| self.root.join(dir).is_dir()) {
+            git(&["--literal-pathspecs", "add", "-A", "-f", "--", records]).map_err(|_| failed)?;
+        }
+        trees.push(git(&["write-tree"])?.trim().to_owned());
+        trees.dedup();
+        trees.iter().try_for_each(|tree| oid(tree))?;
+        Ok(trees)
+    }
+
+    /// The commits `git rev-list` selects, oldest first, each with its first
+    /// parent and what it changes against it. A root commit adds every file.
+    pub fn history(&self, select: &[&str]) -> Result<Vec<(String, Vec<Change>)>> {
+        // The format names the real parents, also when paths select commits.
+        let mut args = vec!["rev-list", "--reverse", "--topo-order", "--format=%H %P"];
+        args.extend(select);
+        let raw = self.run(&args)?;
+        let mut commits = vec![];
+        let mut input = String::new();
+        for line in raw.lines().filter(|line| !line.starts_with("commit ")) {
+            let mut ids = line.split(' ');
+            let commit = ids.next().unwrap_or_default();
+            oid(commit)?;
+            commits.push(commit.to_owned());
+            // With a parent on the line, Git compares with that one only.
+            input += &match ids.next() {
+                Some(parent) => format!("{commit} {parent}\n"),
+                None => format!("{commit}\n"),
+            };
+        }
+        let mut child = self
+            .command()
+            .args(RAW_DIFF)
+            .args(["--root", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("git: {e}"))?;
+        let mut pipe = child.stdin.take().ok_or("missing git stdin")?;
+        // Write aside, so a long answer never blocks a long question.
+        let writer = std::thread::spawn(move || pipe.write_all(input.as_bytes()));
+        let out = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
+        let written = writer.join().map_err(|_| "Git request writer failed")?;
+        if !out.status.success() || written.is_err() {
+            return Err("git diff-tree failed".into());
+        }
+        // Git leaves out commits without a change; their message still counts.
+        let mut changed: BTreeMap<_, _> = changes(&out.stdout)?.into_iter().collect();
+        Ok(commits
+            .into_iter()
+            .map(|commit| {
+                let changes = changed.remove(&commit).unwrap_or_default();
+                (commit, changes)
+            })
+            .collect())
+    }
+
+    /// The commits of a shallow clone whose parents are missing.
+    pub fn shallow(&self) -> Result<BTreeSet<String>> {
+        let path = self.run(&[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "shallow",
+        ])?;
+        match std::fs::read_to_string(path.trim_end_matches('\n')) {
+            Ok(raw) => Ok(raw.lines().map(str::to_owned).collect()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(e) => Err(format!("shallow: {e}")),
+        }
+    }
+
+    /// What `new` adds or changes against `old`, both trees or commits.
+    pub fn diff(&self, old: &str, new: &str) -> Result<Vec<Change>> {
+        let out = self
+            .command()
+            .args(RAW_DIFF)
+            .args([old, new])
+            .output()
+            .map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err("git diff-tree failed".into());
+        }
+        Ok(changes(&out.stdout)?.pop().unwrap_or_default().1)
+    }
+
+    /// Reads objects of this store and of the repository.
+    pub fn blobs(&self) -> Result<Blobs> {
+        Blobs::start(self.command())
     }
 
     /// `git merge-tree --write-tree` of two commits; Git 2.38 or later.
@@ -377,7 +575,7 @@ impl Repo {
         Ok(Scratch {
             root: self.root.clone(),
             objects,
-            tmp: tempfile::tempdir().map_err(|e| e.to_string())?,
+            tmp: private_dir()?,
         })
     }
 
@@ -650,7 +848,11 @@ pub struct Blobs {
 
 impl Blobs {
     pub fn open(dir: &Path) -> Result<Self> {
-        let mut child = git(dir)
+        Self::start(git(dir))
+    }
+
+    fn start(mut git: Command) -> Result<Self> {
+        let mut child = git
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -666,6 +868,17 @@ impl Blobs {
         model::safe_file(path)?;
         writeln!(self.pipe, "{rev}:{path}").map_err(|e| e.to_string())?;
         Self::reply(&mut self.out, path, limit)
+    }
+
+    /// The bytes of an object, or `None` when there are more than `limit`.
+    pub fn object(&mut self, id: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        oid(id)?;
+        writeln!(self.pipe, "{id}").map_err(|e| e.to_string())?;
+        match Self::receive(&mut self.out, limit)? {
+            Received::Missing => Err(format!("missing Git object {id}")),
+            Received::Oversized => Ok(None),
+            Received::Object(_, raw) => Ok(Some(raw)),
+        }
     }
 
     /// Pipeline branch lookups without buffering every plan in memory.
@@ -694,10 +907,20 @@ impl Blobs {
     }
 
     fn reply(out: &mut BufReader<ChildStdout>, path: &str, limit: usize) -> Result<Option<String>> {
+        match Self::receive(out, limit)? {
+            Received::Missing => Ok(None),
+            Received::Object(kind, raw) if kind == "blob" => String::from_utf8(raw)
+                .map(Some)
+                .map_err(|_| format!("{path} is not UTF-8")),
+            _ => Err(format!("invalid or oversized object at {path}")),
+        }
+    }
+
+    fn receive(out: &mut BufReader<ChildStdout>, limit: usize) -> Result<Received> {
         let mut header = String::new();
         out.read_line(&mut header).map_err(|e| e.to_string())?;
         if header.ends_with(" missing\n") {
-            return Ok(None);
+            return Ok(Received::Missing);
         }
         let parts: Vec<_> = header.split_whitespace().collect();
         let [_, kind, size] = parts.as_slice() else {
@@ -706,25 +929,43 @@ impl Blobs {
         let len = size
             .parse::<usize>()
             .map_err(|_| "invalid Git object size")?;
-        if *kind != "blob" || len > limit {
+        if len > limit {
             std::io::copy(&mut out.by_ref().take(len as u64 + 1), &mut std::io::sink())
                 .map_err(|e| e.to_string())?;
-            return Err(format!("invalid or oversized object at {path}"));
+            return Ok(Received::Oversized);
         }
         let mut buf = vec![0; len + 1];
         out.read_exact(&mut buf).map_err(|e| e.to_string())?;
         if buf.pop() != Some(b'\n') {
             return Err("truncated git cat-file reply".into());
         }
-        String::from_utf8(buf)
-            .map(Some)
-            .map_err(|_| format!("{path} is not UTF-8"))
+        Ok(Received::Object((*kind).to_owned(), buf))
     }
+}
+
+/// One answer of `git cat-file --batch`.
+enum Received {
+    Missing,
+    Oversized,
+    /// The object's type and content.
+    Object(String, Vec<u8>),
 }
 
 impl Drop for Blobs {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn temporary_directories_are_private() {
+        let dir = super::private_dir().unwrap();
+        let mode = dir.path().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 }

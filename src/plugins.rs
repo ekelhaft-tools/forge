@@ -4,7 +4,8 @@
 //! is typed, and providers come only from `~/.forge/plugins.toml`, each with
 //! an absolute program and the root commits of the repositories it may see.
 //! Provider output is untrusted data: FORGE checks its shape, never
-//! interprets it, and escapes it in text output.
+//! interprets it, and escapes it in text output. What has a secret or a
+//! private name goes nowhere: neither to a packet nor to a file.
 use crate::{
     Result,
     git::{self, Repo},
@@ -12,6 +13,7 @@ use crate::{
     integration::printable,
     model,
     placement::Placement,
+    secrets::Scanner,
     session, workflow,
 };
 use serde::{Deserialize, Serialize};
@@ -289,7 +291,7 @@ fn default_budget() -> u64 {
 }
 
 /// A full commit ID as Git prints it.
-fn root_commit(s: &str) -> bool {
+pub fn root_commit(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -311,12 +313,18 @@ impl Registry {
     }
 
     fn load_from(path: &Path) -> Result<Self> {
-        match read(path, REGISTRY_LIMIT)? {
-            None => Ok(Self { providers: vec![] }),
-            Some(raw) => Self::parse(&raw).map_err(|e| format!("{}: {e}", path.display())),
-        }
+        let Some(raw) = read(path, REGISTRY_LIMIT)? else {
+            return Ok(Self { providers: vec![] });
+        };
+        Self::parse(&raw).map_err(|e| {
+            // The message can quote the file. It belongs to no repository, so
+            // the deny list applies in full.
+            let e = Scanner::open(&[]).map_or_else(|broken| broken, |s| clean(&s, e));
+            format!("{}: {}", path.display(), printable(&e))
+        })
     }
 
+    /// The errors quote the file as it is, for [`clean`].
     pub fn parse(raw: &str) -> Result<Self> {
         let file: RegistryFile = toml::from_str(raw).map_err(|e| {
             let line = e
@@ -330,7 +338,7 @@ impl Registry {
         })?;
         let mut providers = vec![];
         for (name, entry) in file.context {
-            model::id(&name).map_err(|e| format!("context: {e}"))?;
+            model::id(&name).map_err(|_| format!("context: invalid identifier \"{name}\""))?;
             let fail = |message: String| format!("context.{name}: {message}");
             if name == REGISTRY_ERROR {
                 return Err(fail(format!(
@@ -343,7 +351,7 @@ impl Registry {
                 .ok_or_else(|| fail("command is empty".into()))?;
             if !Path::new(program).is_absolute() {
                 return Err(fail(format!(
-                    "the program {program:?} is not an absolute path"
+                    "the program \"{program}\" is not an absolute path"
                 )));
             }
             if entry.command.iter().any(|arg| arg.contains('\0')) {
@@ -351,7 +359,7 @@ impl Registry {
             }
             if let Some(repo) = entry.repos.iter().find(|r| !root_commit(r)) {
                 return Err(fail(format!(
-                    "repos: {repo:?} is not a root commit (40 or 64 lowercase hex)"
+                    "repos: \"{repo}\" is not a root commit (40 or 64 lowercase hex)"
                 )));
             }
             if !(1..=60).contains(&entry.timeout) {
@@ -380,7 +388,7 @@ impl Registry {
 
 /// A regular file of at most `limit` bytes, following symbolic links;
 /// `None` when it does not exist.
-fn read(path: &Path, limit: usize) -> Result<Option<String>> {
+pub fn read(path: &Path, limit: usize) -> Result<Option<String>> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == IoErrorKind::NotFound => return Ok(None),
@@ -504,23 +512,36 @@ pub struct CallError {
 }
 
 impl CallError {
-    /// `base` plus at most the first line of stderr, escaped and cut to 200
-    /// characters.
-    fn new(kind: ErrorKind, base: &str, stderr: &[u8]) -> Self {
-        let stderr = String::from_utf8_lossy(stderr);
-        let message = match stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
-            Some(line) => format!("{base} (stderr: {line})"),
-            None => base.to_owned(),
-        };
+    /// The message escaped and cut to 200 characters.
+    fn new(kind: ErrorKind, message: &str) -> Self {
         Self {
             kind,
-            message: printable(&message).chars().take(MESSAGE_LIMIT).collect(),
+            message: printable(message).chars().take(MESSAGE_LIMIT).collect(),
         }
     }
 
     /// Why no provider ran for a command.
     fn registry(message: &str) -> Self {
-        Self::new(ErrorKind::Registry, message, b"")
+        Self::new(ErrorKind::Registry, message)
+    }
+}
+
+/// `base` plus at most the first line of stderr.
+fn with_stderr(base: &str, stderr: &[u8]) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    match stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) => format!("{base} (stderr: {line})"),
+        None => base.to_owned(),
+    }
+}
+
+/// The text, or only the rule when it has a secret or a private name. Call
+/// it before the text is cut or escaped: half a secret matches no rule, and
+/// an escape such as `\u{a0}` can hide a name.
+fn clean(scanner: &Scanner, text: String) -> String {
+    match scanner.matches(&text).first() {
+        Some(found) => format!("withheld: {}", found.rule),
+        None => text,
     }
 }
 
@@ -552,6 +573,11 @@ impl Capture {
                 let _ = pipe.take(limit as u64 + 1).read_to_end(&mut data);
                 let oversized = data.len() > limit;
                 data.truncate(limit);
+                if oversized {
+                    // The cut can be in the middle of a secret.
+                    let end = data.iter().rposition(u8::is_ascii_whitespace);
+                    data.truncate(end.unwrap_or(0));
+                }
                 Captured { data, oversized }
             })
         });
@@ -602,10 +628,16 @@ fn spawn(provider: &Provider, request: &Request) -> Result<Child> {
 
 /// Call a provider: the request on stdin, the answer on stdout. The process
 /// runs in the checkout and is killed at its timeout. The caller records the
-/// outcome with [`record`].
-pub fn call(provider: &Provider, request: &Request) -> std::result::Result<Answer, CallError> {
+/// outcome with [`record`]. The version and the error are clean; the notes
+/// are as answered.
+pub fn call(
+    provider: &Provider,
+    request: &Request,
+    scanner: &Scanner,
+) -> std::result::Result<Answer, CallError> {
+    let error = |kind, message| CallError::new(kind, &clean(scanner, message));
     let mut child = spawn(provider, request)
-        .map_err(|e| CallError::new(ErrorKind::Exit, &format!("could not start: {e}"), b""))?;
+        .map_err(|e| error(ErrorKind::Exit, format!("could not start: {e}")))?;
     let mut stdout = Capture::spawn(child.stdout.take(), STDOUT_LIMIT);
     let mut stderr = Capture::spawn(child.stderr.take(), STDERR_LIMIT);
     let deadline = Instant::now() + Duration::from_secs(provider.timeout);
@@ -645,7 +677,7 @@ pub fn call(provider: &Provider, request: &Request) -> std::result::Result<Answe
             stderr.poll();
         }
     }
-    let fail = |kind, base: &str| CallError::new(kind, base, stderr.data());
+    let fail = |kind, base: &str| error(kind, with_stderr(base, stderr.data()));
     match stop {
         Stop::Oversized if stdout.oversized() => Err(fail(
             ErrorKind::Oversized,
@@ -668,7 +700,10 @@ pub fn call(provider: &Provider, request: &Request) -> std::result::Result<Answe
         )),
         Stop::Finished(_) => {
             let keys: BTreeSet<String> = request.tasks.iter().map(TaskRef::key).collect();
-            answer(stdout.data(), &keys).map_err(|(kind, base)| fail(kind, &base))
+            let mut answer =
+                answer(stdout.data(), &keys).map_err(|(kind, base)| fail(kind, &base))?;
+            answer.version = clean(scanner, answer.version);
+            Ok(answer)
         }
     }
 }
@@ -678,7 +713,8 @@ fn valid_version(version: &str) -> bool {
     (1..=64).contains(&version.len()) && !version.chars().any(char::is_control)
 }
 
-/// Check an answer against the protocol and the requested task keys.
+/// Check an answer against the protocol and the requested task keys. The
+/// errors quote it as it is, for [`clean`].
 fn answer(raw: &[u8], keys: &BTreeSet<String>) -> std::result::Result<Answer, (ErrorKind, String)> {
     let protocol = |message: String| (ErrorKind::Protocol, message);
     let value: Value = serde_json::from_slice(raw)
@@ -693,7 +729,7 @@ fn answer(raw: &[u8], keys: &BTreeSet<String>) -> std::result::Result<Answer, (E
         .keys()
         .find(|k| !matches!(k.as_str(), "protocol" | "version" | "tasks"))
     {
-        return Err(protocol(format!("unknown key {key:?}")));
+        return Err(protocol(format!("unknown key \"{key}\"")));
     }
     let version = match map.remove("version") {
         Some(Value::String(v)) if valid_version(&v) => v,
@@ -709,10 +745,10 @@ fn answer(raw: &[u8], keys: &BTreeSet<String>) -> std::result::Result<Answer, (E
     let mut tasks = BTreeMap::new();
     for (key, notes) in answered {
         if !keys.contains(&key) {
-            return Err(protocol(format!("unknown task {key:?}")));
+            return Err(protocol(format!("unknown task \"{key}\"")));
         }
         let Value::Array(notes) = notes else {
-            return Err(protocol(format!("notes for {key:?} are not an array")));
+            return Err(protocol(format!("notes for \"{key}\" are not an array")));
         };
         tasks.insert(key, notes);
     }
@@ -732,9 +768,18 @@ pub struct Trim {
     pub dropped: usize,
 }
 
-/// What providers add to one packet: `plugins`, `plugins_truncated` and
-/// `plugin_errors`, each keyed by provider name. Empty maps are left out, so
-/// a packet without provider output looks exactly as before.
+/// A provider's notes that a packet does not get, because the secret scan
+/// found something in them: how many, and the rules that matched.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Withheld {
+    pub count: usize,
+    pub rules: BTreeSet<&'static str>,
+}
+
+/// What providers add to one packet: `plugins`, `plugins_truncated`,
+/// `plugins_withheld` and `plugin_errors`, each keyed by provider name. Empty
+/// maps are left out, so a packet without provider output looks exactly as
+/// before.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Delivery {
     /// Kept notes in the provider's order.
@@ -743,6 +788,9 @@ pub struct Delivery {
     /// Providers that lost notes to a budget.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins_truncated: BTreeMap<String, Trim>,
+    /// Providers that lost notes to the secret scan, which comes first.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugins_withheld: BTreeMap<String, Withheld>,
     /// Failed calls, or `registry` when no provider could run.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_errors: BTreeMap<String, CallError>,
@@ -760,6 +808,25 @@ impl Delivery {
 /// A note's weight against the budgets: the length of its compact JSON.
 fn size(note: &Value) -> usize {
     note.to_string().len()
+}
+
+/// The rules that match a note: in its JSON, where a name and its value stand
+/// together, and in each string by itself, without the escapes of JSON.
+fn rules(scanner: &Scanner, note: &Value) -> BTreeSet<&'static str> {
+    let mut found = scanner.matches(&note.to_string());
+    let mut values = vec![note];
+    while let Some(value) = values.pop() {
+        match value {
+            Value::String(text) => found.extend(scanner.matches(text)),
+            Value::Array(list) => values.extend(list),
+            Value::Object(map) => {
+                found.extend(map.keys().flat_map(|key| scanner.matches(key)));
+                values.extend(map.values());
+            }
+            _ => {}
+        }
+    }
+    found.iter().map(|m| m.rule).collect()
 }
 
 /// Fit one packet's notes into the budgets. `answered` maps provider names
@@ -823,6 +890,8 @@ pub struct Collected {
     command: Purpose,
     /// By task key, then provider name: the provider's budget and notes.
     notes: BTreeMap<String, BTreeMap<String, (usize, Vec<Value>)>>,
+    /// By task key, then provider name: what the secret scan took out.
+    withheld: BTreeMap<String, BTreeMap<String, Withheld>>,
     /// One call serves every task, so its error applies to every task.
     errors: BTreeMap<String, CallError>,
     /// The `version` of each provider that answered.
@@ -836,6 +905,7 @@ impl Collected {
         Self {
             command,
             notes: BTreeMap::new(),
+            withheld: BTreeMap::new(),
             errors: BTreeMap::new(),
             versions: BTreeMap::new(),
             roots: vec![],
@@ -844,7 +914,35 @@ impl Collected {
 
     /// Whether no provider answered a note or failed.
     pub fn is_empty(&self) -> bool {
-        self.notes.is_empty() && self.errors.is_empty()
+        self.notes.is_empty() && self.withheld.is_empty() && self.errors.is_empty()
+    }
+
+    /// Take the answer of a provider. Notes with a finding never reach the
+    /// budgets, so they cost the others nothing.
+    fn take(&mut self, provider: &Provider, answer: Answer, scanner: &Scanner) {
+        let name = &provider.name;
+        self.versions.insert(name.clone(), answer.version);
+        for (key, notes) in answer.tasks {
+            let mut kept = vec![];
+            let mut withheld = Withheld::default();
+            for note in notes {
+                let rules = rules(scanner, &note);
+                if rules.is_empty() {
+                    kept.push(note);
+                } else {
+                    withheld.count += 1;
+                    withheld.rules.extend(rules);
+                }
+            }
+            if withheld.count > 0 {
+                let task = self.withheld.entry(key.clone()).or_default();
+                task.insert(name.clone(), withheld);
+            }
+            if !kept.is_empty() {
+                let task = self.notes.entry(key).or_default();
+                task.insert(name.clone(), (provider.budget, kept));
+            }
+        }
     }
 
     /// The delivery for the packet of task `key`, trimmed to `packet` bytes.
@@ -854,6 +952,7 @@ impl Collected {
             .get(key)
             .map(|answered| trim(answered, packet))
             .unwrap_or_default();
+        delivery.plugins_withheld = self.withheld.get(key).cloned().unwrap_or_default();
         delivery.plugin_errors.clone_from(&self.errors);
         delivery
     }
@@ -861,9 +960,9 @@ impl Collected {
 
 /// Call every provider in this repository's scope once with all `tasks` and
 /// record each call's status. Never fails and never calls without tasks. A
-/// malformed registry or an unreadable identity runs no provider and becomes
-/// the `registry` error of every task. A status that cannot be saved is a
-/// warning on stderr.
+/// malformed registry, an unreadable identity or a secret scan that cannot
+/// start runs no provider and becomes the `registry` error of every task. A
+/// status that cannot be saved is a warning on stderr.
 pub fn collect(repo: &Repo, head: &str, command: Purpose, tasks: &[TaskRef]) -> Collected {
     let mut out = Collected::new(command);
     if tasks.is_empty() {
@@ -885,6 +984,18 @@ pub fn collect(repo: &Repo, head: &str, command: Purpose, tasks: &[TaskRef]) -> 
             providers
         }
         Err(e) => {
+            // The message can quote the registry. Without root commits the
+            // deny list applies in full.
+            let scanner = Scanner::open(&roots(repo).unwrap_or_default());
+            let message = scanner.map_or_else(|broken| broken, |scanner| clean(&scanner, e));
+            out.errors
+                .insert(REGISTRY_ERROR.into(), CallError::registry(&message));
+            return out;
+        }
+    };
+    let scanner = match Scanner::open(&out.roots) {
+        Ok(scanner) => scanner,
+        Err(e) => {
             out.errors
                 .insert(REGISTRY_ERROR.into(), CallError::registry(&e));
             return out;
@@ -905,22 +1016,12 @@ pub fn collect(repo: &Repo, head: &str, command: Purpose, tasks: &[TaskRef]) -> 
     };
     let mut unsaved = None;
     for provider in &providers {
-        let result = call(provider, &request);
+        let result = call(provider, &request, &scanner);
         if let Err(e) = record(&provider.name, result.as_ref().err()) {
             unsaved.get_or_insert(e);
         }
         match result {
-            Ok(answer) => {
-                out.versions.insert(provider.name.clone(), answer.version);
-                for (key, notes) in answer.tasks {
-                    if !notes.is_empty() {
-                        out.notes
-                            .entry(key)
-                            .or_default()
-                            .insert(provider.name.clone(), (provider.budget, notes));
-                    }
-                }
-            }
+            Ok(answer) => out.take(provider, answer, &scanner),
             Err(error) => {
                 out.errors.insert(provider.name.clone(), error);
             }
@@ -995,6 +1096,7 @@ impl Collected {
             .plugins
             .keys()
             .chain(delivery.plugins_truncated.keys())
+            .chain(delivery.plugins_withheld.keys())
             .chain(delivery.plugin_errors.keys())
             .collect();
         names
@@ -1313,13 +1415,66 @@ pub struct Context {
 }
 
 /// The deliveries a submission or review records, from this repository's
-/// log. Never fails: a problem is a warning and records nothing.
+/// log. Never fails: a problem is a warning and records nothing. The log can
+/// be older than a name on the deny list, so its records are scanned again.
 pub fn context<P: std::borrow::Borrow<Placement>>(
     place: impl FnOnce() -> Result<P>,
     wanted: &Wanted<'_>,
 ) -> Context {
-    let own = |dir: &Path| place().and_then(|place| Log::of(dir, place.borrow()));
-    context_in(deliveries().as_deref(), unix_now(), own, wanted)
+    let mut roots = vec![];
+    let own = |dir: &Path| {
+        let place = place()?;
+        let place = place.borrow();
+        // Without root commits the deny list applies in full.
+        let main = place.main().and_then(|repo| self::roots(&repo));
+        roots = main.unwrap_or_default();
+        Log::of(dir, place)
+    };
+    let context = context_in(deliveries().as_deref(), unix_now(), own, wanted);
+    if context.records.is_none() {
+        return context;
+    }
+    match Scanner::open(&roots) {
+        Ok(scanner) => scanned(&scanner, context),
+        Err(e) => {
+            warn(&format!("delivery log: {e}; nothing recorded"));
+            Context::default()
+        }
+    }
+}
+
+/// The context without the versions, and without the records of providers,
+/// that have a finding.
+fn scanned(scanner: &Scanner, context: Context) -> Context {
+    let mut records: Vec<Record> = vec![];
+    // Many records can have the same finding.
+    let mut warnings = BTreeSet::new();
+    for mut record in context.records.into_iter().flatten() {
+        if let Some(found) = scanner.matches(&record.provider).first() {
+            let rule = found.rule;
+            warnings.insert(format!(
+                "delivery log: the name of a provider has a finding ({rule}); its record is left out"
+            ));
+            continue;
+        }
+        let version = record.version.as_deref().unwrap_or_default();
+        if let Some(found) = scanner.matches(version).first() {
+            let (name, rule) = (&record.provider, found.rule);
+            warnings.insert(format!(
+                "delivery log: the version of {name} has a finding ({rule}) and is left out"
+            ));
+            record.version = None;
+        }
+        // Two records can differ in the version only.
+        if !records.contains(&record) {
+            records.push(record);
+        }
+    }
+    warnings.iter().for_each(|warning| warn(warning));
+    Context {
+        omitted: context.omitted.filter(|_| !records.is_empty()),
+        records: (!records.is_empty()).then_some(records),
+    }
 }
 
 /// Every delivery log is user-wide, so a repository without plugins must not
@@ -1509,6 +1664,18 @@ pub fn fingerprint(key: &[u8; 32], note: &Value) -> String {
     blake3::keyed_hash(key, compact.as_bytes()).to_hex()[..32].to_owned()
 }
 
+/// A key for another purpose, derived from the secret under its own context,
+/// so it neither equals nor reveals a fingerprint key. Without a secret,
+/// `create` makes one; otherwise there is no key.
+pub fn derived_key(context: &str, create: bool) -> Result<Option<[u8; 32]>> {
+    let secret = if create {
+        Some(secret()?)
+    } else {
+        read_secret(&install::home()?.join(SECRET))?
+    };
+    Ok(secret.map(|secret| blake3::derive_key(context, &secret)))
+}
+
 /// 32 random bytes, created once with mode 0600. A concurrent first use
 /// keeps whichever file was linked first.
 fn secret() -> Result<[u8; 32]> {
@@ -1658,7 +1825,7 @@ fn record_in(path: &Path, name: &str, error: Option<&CallError>, now: &str) -> R
 
 /// An exclusive lock on `path`, waiting at most [`LOCK_WAIT`] for another
 /// holder. It is released when the file is dropped.
-fn lock(path: &Path) -> Result<fs::File> {
+pub fn lock(path: &Path) -> Result<fs::File> {
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1678,7 +1845,7 @@ fn lock(path: &Path) -> Result<fs::File> {
 }
 
 /// The checkout at `dir`; unlike [`Repo::open`] it needs no commit.
-fn open(dir: &Path) -> Result<Repo> {
+pub fn open(dir: &Path) -> Result<Repo> {
     Ok(Repo {
         root: Repo::root(dir)?,
         branch: String::new(),
@@ -1861,6 +2028,7 @@ fn run_checks(repo: &Repo, roots: &[String], json: bool) -> Result<bool> {
         if scoped.is_empty() {
             text.push_str("No provider applies to this repository.\n");
         } else {
+            let scanner = Scanner::open(roots)?;
             let request = Request {
                 command: Purpose::Check,
                 repo: repo
@@ -1872,7 +2040,7 @@ fn run_checks(repo: &Repo, roots: &[String], json: bool) -> Result<bool> {
                 tasks: vec![],
             };
             for provider in scoped {
-                let result = call(provider, &request);
+                let result = call(provider, &request, &scanner);
                 if let Err(e) = record(&provider.name, result.as_ref().err()) {
                     status_error.get_or_insert(e);
                 }
@@ -2197,19 +2365,16 @@ mod tests {
 
     #[test]
     fn error_messages_are_short_and_escaped() {
-        let e = CallError::new(
-            ErrorKind::Exit,
-            "exit code 2",
-            b"\n  first \x1b[31m\nsecond\n",
-        );
+        let message = with_stderr("exit code 2", b"\n  first \x1b[31m\nsecond\n");
+        let e = CallError::new(ErrorKind::Exit, &message);
         assert_eq!(e.message, "exit code 2 (stderr: first \\u{1b}[31m)");
         assert_eq!(
             e.to_string(),
             "exit: exit code 2 (stderr: first \\u{1b}[31m)"
         );
-        let e = CallError::new(ErrorKind::Timeout, "no answer", &[b'x'; 500]);
+        let e = CallError::new(ErrorKind::Timeout, &with_stderr("no answer", &[b'x'; 500]));
         assert_eq!(e.message.chars().count(), MESSAGE_LIMIT);
-        assert_eq!(CallError::new(ErrorKind::Exit, "base", b"").message, "base");
+        assert_eq!(with_stderr("base", b" \n"), "base");
     }
 
     #[test]
@@ -2240,8 +2405,8 @@ mod tests {
 
     #[test]
     fn status_tracks_failure_streaks() {
-        let timeout = CallError::new(ErrorKind::Timeout, "no answer within 1 s", b"");
-        let exit = CallError::new(ErrorKind::Exit, "exit code 2", b"");
+        let timeout = CallError::new(ErrorKind::Timeout, "no answer within 1 s");
+        let exit = CallError::new(ErrorKind::Exit, "exit code 2");
         let mut s = Status::default();
         s.update("t1", Some(&timeout));
         assert_eq!(s.failures, 1);
@@ -2458,7 +2623,7 @@ mod tests {
         assert_eq!(row, json!({"task": "T1"}));
         assert_eq!(json!(Delivery::default()), json!({}));
 
-        let error = CallError::new(ErrorKind::Exit, "exit code 1", b"");
+        let error = CallError::new(ErrorKind::Exit, "exit code 1");
         let collected = Collected {
             notes: BTreeMap::from([(
                 "demo/T1".to_owned(),
@@ -2490,7 +2655,7 @@ mod tests {
     fn concurrent_status_writers_keep_every_update() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("plugins/status.json");
-        let error = CallError::new(ErrorKind::Timeout, "no answer within 1 s", b"");
+        let error = CallError::new(ErrorKind::Timeout, "no answer within 1 s");
         let writers: Vec<_> = (0..8)
             .map(|i| {
                 let path = path.clone();
@@ -2652,6 +2817,7 @@ mod tests {
         collected.versions.insert("alpha".into(), "1.0.0".into());
         collected.versions.insert("beta".into(), "2.0.0".into());
         collected.versions.insert("gamma".into(), "3.0.0".into());
+        collected.versions.insert("held".into(), "4.0.0".into());
         let many: Vec<Value> = (0..70).map(|n| json!(n)).collect();
         let delivery = Delivery {
             plugins: BTreeMap::from([
@@ -2677,15 +2843,22 @@ mod tests {
                     },
                 ),
             ]),
+            plugins_withheld: BTreeMap::from([(
+                "held".to_owned(),
+                Withheld {
+                    count: 1,
+                    rules: BTreeSet::from(["jwt"]),
+                },
+            )]),
             plugin_errors: BTreeMap::from([(
                 "broken".to_owned(),
-                CallError::new(ErrorKind::Timeout, "no answer within 1 s", b""),
+                CallError::new(ErrorKind::Timeout, "no answer within 1 s"),
             )]),
         };
         let key = [9u8; 32];
         let records = collected.records(&delivery, Some(&key));
         let names: Vec<&str> = records.iter().map(|r| r.provider.as_str()).collect();
-        assert_eq!(names, ["alpha", "beta", "broken", "gamma"]);
+        assert_eq!(names, ["alpha", "beta", "broken", "gamma", "held"]);
         assert_eq!(
             records[0],
             Record {
@@ -2713,6 +2886,14 @@ mod tests {
         // Past the limit, `kept` still counts every note.
         assert_eq!(records[3].kept, 70);
         assert_eq!(records[3].fingerprints.len(), FINGERPRINT_LIMIT);
+        // The packet names the provider, and the record that it delivered nothing.
+        assert_eq!(
+            records[4],
+            Record {
+                version: Some("4.0.0".into()),
+                ..delivered("held", 0)
+            }
+        );
         records.iter().for_each(written);
         // Neither a note nor an error message reaches a record.
         let raw = json!(records).to_string();

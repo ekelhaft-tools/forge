@@ -1,6 +1,6 @@
 //! Plugin commands and context providers, with shell scripts on a temporary
 //! `PATH` and the per-test home directory.
-use super::{Driver, TestRepo, commit, fs, git};
+use super::{Driver, TestRepo, commit, fs, git, secrets::token};
 use serde_json::{Value, json};
 use std::{
     os::unix::fs::PermissionsExt,
@@ -853,7 +853,12 @@ for file in "$0".*.*; do
 done
 printf '{"protocol":1,"version":"2.0.0","tasks":{%s}}' "$out""#;
 
-const FIELDS: [&str; 3] = ["plugins", "plugins_truncated", "plugin_errors"];
+const FIELDS: [&str; 4] = [
+    "plugins",
+    "plugins_truncated",
+    "plugins_withheld",
+    "plugin_errors",
+];
 
 /// A native session driven by `execute`, with providers registered in the
 /// per-test home directory.
@@ -1625,6 +1630,11 @@ fn repositories_without_providers_ignore_other_logs_and_keys_differ() {
     // The same note under the same secret has another fingerprint in
     // another repository, and goes to another log.
     let other = Session::new();
+    // Two repositories made in the same second have the same root commit.
+    git(
+        &other.d.repo.root,
+        &["commit", "-q", "--amend", "-m", "another root"],
+    );
     let forge = other.home.join(".forge");
     fs::create_dir_all(&forge).unwrap();
     let key = forge.join("plugins.key");
@@ -1891,4 +1901,256 @@ fn a_delegated_child_session_records_only_its_own_deliveries() {
     let all = s.d.repo.at(&detached, &["analytics", "--recursive"]);
     assert_eq!(all["session"], Value::Null);
     assert_eq!(all["context"], context(2, own + delegated));
+}
+
+/// Whether `text` is in a file below `dir`.
+fn holds(dir: &Path, text: &str) -> bool {
+    fs::read_dir(dir).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            holds(&path, text)
+        } else {
+            String::from_utf8_lossy(&fs::read(&path).unwrap()).contains(text)
+        }
+    })
+}
+
+#[test]
+fn notes_with_a_finding_are_withheld_and_marked() {
+    let s = Session::new();
+    let secret = token();
+    let notes = s.recorder("notes");
+    let fine = json!({"text": "fine"});
+    // In a string of its own, with the escapes of JSON, and as a value that
+    // is a secret only next to its name.
+    let quoted = format!("first\nuse {secret}\n");
+    let value = &secret[4..28];
+    s.notes(
+        &notes,
+        "T1",
+        json!([{"text": quoted}, fine, {"password": value}, format!("token = \"{value}\"")]),
+    );
+    s.notes(&notes, "T2", json!([secret]));
+    // The budget keeps one note: withheld ones do not count against it.
+    s.register(&s.scoped("notes", &notes, "budget = 256"));
+    let first = s.d.start(TWO);
+    let t1 = by_task(&first["requests"], "T1").clone();
+    assert_eq!(t1["plugins"], json!({"notes": [fine]}));
+    assert_eq!(
+        t1["plugins_withheld"],
+        json!({"notes": {"count": 3, "rules": ["assigned-secret", "github-token"]}})
+    );
+    assert!(t1.get("plugins_truncated").is_none(), "{t1}");
+    let mark = json!({"notes": {"count": 1, "rules": ["github-token"]}});
+    for packet in [
+        by_task(&first["requests"], "T2"),
+        &s.handoff("T2", "implementer"),
+    ] {
+        assert!(packet.get("plugins").is_none(), "{packet}");
+        assert_eq!(packet["plugins_withheld"], mark);
+        assert!(!packet.to_string().contains(value));
+    }
+    let shown = s.text(&["handoff", "demo", "T2", "--role", "implementer"]);
+    assert!(!shown.contains(value), "{shown}");
+
+    // In the JSON of the note, `\t` stands between the name and its value.
+    let tabs = format!("password\t=\t{value}");
+    s.notes(&notes, "T2", json!([tabs, {tabs.as_str(): 1}, fine]));
+    let packet = s.handoff("T2", "implementer");
+    assert_eq!(packet["plugins"], json!({"notes": [fine]}));
+    assert_eq!(
+        packet["plugins_withheld"],
+        json!({"notes": {"count": 2, "rules": ["assigned-secret"]}})
+    );
+
+    // The mark is outside the request ID, and the reply is accepted.
+    s.d.implement(&t1, "first page");
+    assert_eq!(
+        s.context("submitted", "T1"),
+        json!([s.record("notes", std::slice::from_ref(&fine))])
+    );
+    assert!(!holds(&s.home, value) && !holds(&s.d.repo.root, value));
+}
+
+#[test]
+fn versions_and_errors_with_a_finding_show_only_the_rule() {
+    let env = Env::new();
+    let secret = token();
+    let loud = env.script("loud", &format!("echo 'denied: {secret}' >&2\nexit 1"));
+    // Cut to its limit, the message would end in the middle of the token.
+    let padding = "x ".repeat(80);
+    let long = env.script("long", &format!("echo '{padding}{secret}' >&2\nexit 1"));
+    let answer = ANSWER.replace("1.0.0", &format!("1 {secret}"));
+    let named = env.script("named", &format!("printf '%s' '{answer}'"));
+    let answer = ANSWER.replace("\"tasks\"", &format!("\"{secret}\":1,\"tasks\""));
+    let keyed = env.script("keyed", &format!("printf '%s' '{answer}'"));
+    let entries: String = [
+        ("keyed", keyed),
+        ("loud", loud),
+        ("long", long),
+        ("named", named),
+    ]
+    .iter()
+    .map(|(name, script)| env.scoped(name, script, ""))
+    .collect();
+    env.registry(&entries);
+    let report = env.json(&["plugins", "--check"], false);
+    for name in ["keyed", "loud", "long"] {
+        let error = &by_name(&report["checks"], name)["error"];
+        assert_eq!(error["message"], "withheld: github-token", "{name}");
+    }
+    let named = by_name(&report["checks"], "named");
+    assert_eq!(named["version"], "withheld: github-token");
+    let part = &secret[..12];
+    assert!(!report.to_string().contains(part), "{report}");
+    for args in [
+        &["plugins"][..],
+        &["plugins", "--check"],
+        &["inbox", "--only"],
+    ] {
+        let shown = stdout(&env.forge(args));
+        assert!(shown.contains("withheld: github-token"), "{shown}");
+        assert!(!shown.contains(part), "{shown}");
+    }
+    assert!(!holds(&env.home, part));
+}
+
+/// Put a name on the deny list.
+fn deny(repo: &TestRepo, name: &str) {
+    let input = repo.root.with_file_name("names");
+    fs::write(&input, name).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_forge"))
+        .current_dir(&repo.root)
+        .env("HOME", repo.root.with_file_name("test-home"))
+        .args(["secrets", "add"])
+        .stdin(fs::File::open(&input).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn an_escape_or_a_cut_hides_no_finding_in_an_error() {
+    let env = Env::new();
+    deny(&env.repo, "Blue Harbor\n");
+    let secret = token();
+    // Each key is escaped in the message, but scanned before that.
+    let keyed = |key: String| ANSWER.replace("\"tasks\"", &format!("\"{key}\":1,\"tasks\""));
+    let answers = [
+        ("coloured", keyed(format!("\\u001b[31m{secret}\\u001b[0m"))),
+        ("nul", keyed(format!("\\u0000{secret}"))),
+        ("spaced", keyed("Blue\\u00a0Harbor".into())),
+        (
+            "task",
+            ANSWER.replace("{}", &format!("{{\"T1 \\u001b[1m{secret}\":[]}}")),
+        ),
+    ];
+    let mut entries = String::new();
+    for (name, answer) in &answers {
+        let file = env.bin.join(format!("{name}.json"));
+        fs::write(&file, answer).unwrap();
+        let script = env.script(name, &format!("cat '{}'", file.display()));
+        entries += &env.scoped(name, &script, "");
+    }
+    // The limit for stderr is in the middle of the token.
+    let long = format!("printf '%4060s%s' '' {secret} >&2\nprintf ' more' >&2");
+    entries += &env.scoped("long", &env.script("long", &long), "");
+    env.registry(&entries);
+    let report = env.json(&["plugins", "--check"], false);
+    let message = |name| by_name(&report["checks"], name)["error"]["message"].clone();
+    for name in ["coloured", "nul", "task"] {
+        assert_eq!(message(name), "withheld: github-token", "{name}");
+    }
+    assert_eq!(message("spaced"), "withheld: private-name");
+    assert_eq!(message("long"), "stderr exceeds 4 KiB");
+    let shown = stdout(&env.forge(&["plugins"]));
+    for part in [&secret[..12], "Harbor"] {
+        assert!(!report.to_string().contains(part), "{report}");
+        assert!(!shown.contains(part), "{shown}");
+        assert!(!holds(&env.home, part));
+    }
+
+    // The registry is the user's own file, but its error is shown as well.
+    env.registry(&format!("[context.a]\ncommand = [\"{secret}\"]\n"));
+    for args in [&["plugins"][..], &["inbox", "--only"]] {
+        let shown = stdout(&env.forge(args));
+        assert!(
+            shown.contains("plugins.toml: withheld: github-token"),
+            "{shown}"
+        );
+    }
+}
+
+#[test]
+fn older_deliveries_with_a_finding_reach_no_event() {
+    let s = Session::new();
+    let secret = token();
+    let (notes, harbor) = (s.recorder("notes"), s.recorder("harbor"));
+    s.notes(&notes, "T1", json!(["one"]));
+    s.notes(&harbor, "T1", json!(["two"]));
+    s.register(&format!(
+        "{}{}",
+        s.scoped("notes", &notes, ""),
+        s.scoped("blue-harbor", &harbor, "")
+    ));
+    let first = s.d.start(TWO);
+    let t1 = by_task(&first["requests"], "T1").clone();
+    // The log of a release that did not scan, and a name that is new on the
+    // list.
+    let (path, _) = s.log();
+    let raw = fs::read_to_string(&path).unwrap();
+    fs::write(&path, raw.replace("2.0.0", &secret)).unwrap();
+    deny(&s.d.repo, "Blue Harbor\n");
+
+    let reply = json!({"request_id": t1["request_id"], "result": "implemented"});
+    let file = s.d.repo.root.with_file_name("reply.json");
+    fs::write(&file, reply.to_string()).unwrap();
+    let worktree = PathBuf::from(t1["worktree"].as_str().unwrap());
+    fs::write(worktree.join("one.md"), "first page").unwrap();
+    let mut args: Vec<&str> = s.d.args.iter().map(String::as_str).collect();
+    args.extend(["--reply", file.to_str().unwrap()]);
+    let (_, warnings) = s.forge(&args);
+    assert!(
+        warnings.contains("the version of notes has a finding (github-token)"),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("the name of a provider has a finding (private-name)"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains(&secret) && !warnings.contains("blue-harbor"));
+    let mut expected = s.record("notes", &[json!("one")]);
+    expected.as_object_mut().unwrap().remove("version");
+    assert_eq!(s.context("submitted", "T1"), json!([expected]));
+    for raw in s.events() {
+        assert!(
+            !raw.contains(&secret) && !raw.contains("blue-harbor"),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn without_a_working_deny_list_no_provider_runs() {
+    let s = Session::new();
+    let notes = s.recorder("notes");
+    s.notes(&notes, "T1", json!(["one"]));
+    s.register(&s.scoped("notes", &notes, ""));
+    s.publish(TWO);
+    s.dispatch();
+    let list = s.home.join(".forge/secrets.toml");
+    fs::write(&list, "damaged").unwrap();
+    let row = s.handoff("T1", "implementer");
+    assert!(row.get("plugins").is_none(), "{row}");
+    let error = &row["plugin_errors"]["registry"];
+    assert_eq!(error["kind"], "registry");
+    assert!(
+        error["message"].as_str().unwrap().contains("secrets.toml"),
+        "{row}"
+    );
+    assert!(s.calls(&notes).is_empty());
+    s.d.repo.fails(&["plugins", "--check"], "secrets.toml");
+    fs::remove_file(&list).unwrap();
+    let row = s.handoff("T1", "implementer");
+    assert_eq!(row["plugins"], json!({"notes": ["one"]}));
 }

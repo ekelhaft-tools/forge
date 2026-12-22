@@ -1,5 +1,6 @@
 use crate::events::{Action, State};
 use crate::git::{Blobs, EVENT_LIMIT, PLAN_LIMIT, Repo};
+use crate::secrets::{Exceptions, Report, Scanner};
 use crate::{Command, Control, Result, model};
 use serde_json::json;
 use std::fs::{self, File, OpenOptions};
@@ -35,6 +36,9 @@ pub(crate) fn local_dir(repo: &Repo, session: &str, create: bool) -> Result<Path
     }
     Ok(path)
 }
+
+/// How many findings an error names.
+const FINDINGS: usize = 5;
 
 fn require_directory(path: &Path) -> Result<()> {
     if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
@@ -302,7 +306,14 @@ pub fn delta(
     Ok(files)
 }
 
+/// Write one event. Its texts get no exceptions from the secret scan, because
+/// whoever writes them can reword them.
 pub fn record(repo: &Repo, state: &mut State, action: Action) -> Result<String> {
+    let texts = action.texts()?;
+    if !texts.is_empty() {
+        let fields: Vec<_> = texts.iter().map(|(name, text)| (*name, &**text)).collect();
+        Scanner::open(&crate::plugins::roots(repo)?)?.fields(&fields)?;
+    }
     let phase = state.phase();
     let raw = state.encode(action)?;
     let digest = blake3::hash(raw.as_bytes()).to_hex();
@@ -321,8 +332,49 @@ pub fn record(repo: &Repo, state: &mut State, action: Action) -> Result<String> 
     Ok(raw)
 }
 
+/// What the exceptions for an approval allow, without private names.
+pub fn exceptions(exceptions: &[crate::secrets::Exception]) -> Vec<String> {
+    let mut shown = vec![];
+    for e in exceptions {
+        for found in &e.findings {
+            let place = crate::integration::printable(&found.place);
+            shown.push(format!("{place}: {} allowed: {}", found.rule, e.reason));
+        }
+        if e.private > 0 {
+            let names = if e.private == 1 { "name" } else { "names" };
+            shown.push(format!(
+                "{} private {names} allowed: {}",
+                e.private, e.reason
+            ));
+        }
+    }
+    shown
+}
+
+/// Write an approval, then put the private names it counts in force.
+fn approve(
+    repo: &Repo,
+    state: &mut State,
+    action: Action,
+    grant: Option<crate::secrets::Grant>,
+    json: bool,
+) -> Result<()> {
+    let raw = record(repo, state, action)?;
+    if let (Some(grant), Some(event)) = (grant, &state.last) {
+        grant.recorded(event)?;
+    }
+    show(state, &raw, json);
+    Ok(())
+}
+
 fn append(repo: &Repo, state: &mut State, action: Action, json: bool) -> Result<()> {
     let raw = record(repo, state, action)?;
+    show(state, &raw, json);
+    Ok(())
+}
+
+/// Print an event that was written.
+fn show(state: &State, raw: &str, json: bool) {
     if json {
         print!("{raw}");
     } else {
@@ -334,7 +386,6 @@ fn append(repo: &Repo, state: &mut State, action: Action, json: bool) -> Result<
             state.digest
         );
     }
-    Ok(())
 }
 
 /// What providers delivered for a manual submission or review in the task's
@@ -549,14 +600,204 @@ pub fn preflight_draft(repo: &Repo, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuse a session file with a secret or private name in its path or text,
+/// or in the session's name. Previews call it too, before they print it.
+pub fn scan_file(repo: &Repo, id: &str, name: &str, text: &str) -> Result<()> {
+    scan_files(
+        repo,
+        id,
+        &[(format!("{}/{name}", prefix(id)), text.to_owned())],
+    )
+}
+
+/// The same for several files with their whole paths, or only for the name.
+pub fn scan_files(repo: &Repo, id: &str, files: &[(String, String)]) -> Result<()> {
+    let roots = crate::plugins::roots(repo)?;
+    let scanner = Scanner::open(&roots)?;
+    let mut report = Report::default();
+    report.names(&scanner, id, []);
+    for (path, text) in files {
+        report.path(&scanner, "path", path);
+        report.text(&scanner, path, text);
+    }
+    if report.split(None).0.is_empty() {
+        return Ok(());
+    }
+    refuse(&report, &excepted(repo, id, &roots)?, " --file")
+}
+
+/// The difference for a preview. The new text was scanned before, but the
+/// change can remove a secret, and the preview must not repeat it.
+pub fn difference(repo: &Repo, id: &str, name: &str, before: &str, after: &str) -> Result<String> {
+    let roots = crate::plugins::roots(repo)?;
+    let scanner = Scanner::open(&roots)?;
+    let mut report = Report::default();
+    report.text(&scanner, &format!("{}/{name}", prefix(id)), before);
+    if !report.split(None).0.is_empty()
+        && let Some(found) = listed(&report, &excepted(repo, id, &roots)?)
+    {
+        return Ok(format!(
+            "The difference is not shown, because the old text has {found}\n"
+        ));
+    }
+    crate::git::draft_diff(before, after)
+}
+
+/// The exceptions for the files of a session in this checkout.
+fn excepted(repo: &Repo, id: &str, roots: &[String]) -> Result<Exceptions> {
+    // A task's checkout does not have the events after its claim.
+    let on_dispatcher = repo.branch == format!("forge/{id}/session");
+    let events = repo.root.join(prefix(id)).join("events");
+    let state = if on_dispatcher && !entries(&events)?.is_empty() {
+        Some(local(repo, id)?)
+    } else {
+        None
+    };
+    // Another session that cannot be read must not replace the finding.
+    let graph = crate::graph::Graph::open(repo).ok();
+    let node = graph.as_ref().and_then(|graph| graph.node(id).ok());
+    Exceptions::load(roots, id, state.as_ref().or(node.map(|n| &n.state)))
+}
+
+/// Refuse to go on with a session that has a secret or private name in its
+/// names, its commits since `base` or its checkout.
+pub fn scan_history(repo: &Repo, state: &State, base: Option<&str>) -> Result<()> {
+    let roots = crate::plugins::roots(repo)?;
+    let scanner = Scanner::open(&roots)?;
+    let id = &state.session;
+    let tasks = state.plan.tasks.iter().map(|t| t.id.as_str());
+    let report = crate::secrets::scan_session(&scanner, repo, id, tasks, base)?;
+    refuse(&report, &Exceptions::load(&roots, id, Some(state))?, "")
+}
+
+/// Refuse to submit a task that has a secret or private name in its commits
+/// since the claim or in its checkout. `repo` is the dispatcher checkout.
+pub fn scan_task(repo: &Repo, state: &State, task: &str) -> Result<()> {
+    let roots = crate::plugins::roots(repo)?;
+    let scanner = Scanner::open(&roots)?;
+    let report = crate::secrets::scan_task(&scanner, repo, state, task)?;
+    let allowed = Exceptions::load(&roots, &state.session, Some(state))?;
+    refuse(&report, &allowed, &format!(" --task {task}"))
+}
+
+/// Turn findings that are not allowed into an error. It says where they are
+/// and which rule matched, never what. `option` is what `forge secrets allow`
+/// needs to find them again.
+fn refuse(report: &Report, allowed: &Exceptions, option: &str) -> Result<()> {
+    for skipped in &report.unscanned {
+        let place = crate::integration::printable(&skipped.place);
+        eprintln!("forge: {place}: not scanned: {}", skipped.reason);
+    }
+    let Some(found) = listed(report, allowed) else {
+        return Ok(());
+    };
+    let (findings, _) = report.split(Some(allowed));
+    let mut advice: Vec<_> = findings.iter().map(|f| remedy(&f.place, option)).collect();
+    advice.sort();
+    advice.dedup();
+    Err(format!(
+        "the secret scan found {found}; {}",
+        advice.join("; ")
+    ))
+}
+
+/// The findings that are not allowed: where they are and which rule matched.
+fn listed(report: &Report, allowed: &Exceptions) -> Option<String> {
+    let (findings, _) = report.split(Some(allowed));
+    let mut shown: Vec<_> = findings
+        .iter()
+        .take(FINDINGS)
+        .map(|f| {
+            let place = crate::integration::printable(&f.place);
+            match f.matches {
+                1 => format!("{place}: {}", f.rule),
+                n => format!("{place}: {} ({n} matches)", f.rule),
+            }
+        })
+        .collect();
+    if findings.len() > FINDINGS {
+        shown.push(format!("{} more", findings.len() - FINDINGS));
+    }
+    (!findings.is_empty()).then(|| shown.join(", "))
+}
+
+/// What to do about a finding at `place`.
+pub fn remedy(place: &str, option: &str) -> String {
+    match place {
+        // Branches, paths and records repeat such a name.
+        "path" | "name:session" => "choose another name, or allow a private one in this repository with `forge secrets add --except-here`".into(),
+        _ => format!("remove it, or allow it with `forge secrets allow{option}`"),
+    }
+}
+
+/// An error of a command that reads or writes sessions, unless it repeats a
+/// secret or a private name: from an argument, a path or a file that was not
+/// scanned yet.
+pub fn conceal(repo: &Repo, mut error: String) -> String {
+    conceal_all(repo, [&mut error]);
+    error
+}
+
+/// The same for several errors, such as the blockers of a run.
+pub fn conceal_all<'a>(repo: &Repo, errors: impl IntoIterator<Item = &'a mut String>) {
+    // Without root commits the deny list applies in full.
+    let roots = crate::plugins::roots(repo).unwrap_or_default();
+    let scanner = Scanner::open(&roots);
+    for error in errors {
+        let scanner = match &scanner {
+            Ok(scanner) => scanner,
+            Err(broken) => {
+                error.clone_from(broken);
+                continue;
+            }
+        };
+        let mut found = scanner.matches(error);
+        // An escape in a quoted word can hide a name.
+        found.extend(scanner.matches(&unescaped(error)));
+        if let Some(found) = found.first() {
+            *error = format!(
+                "this error has a finding ({}) and is not shown; it can be in an argument, and `forge secrets check SESSION [TASK]` says where a session has one",
+                found.rule
+            );
+        }
+    }
+}
+
+/// The text without the numeric escapes of `{:?}`.
+fn unescaped(text: &str) -> String {
+    let mut parts = text.split("\\u{");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let escape = part.split_once('}').and_then(|(code, rest)| {
+            let code = u32::from_str_radix(code, 16).ok()?;
+            Some((char::from_u32(code)?, rest))
+        });
+        match escape {
+            Some((c, rest)) => {
+                // Quoting an error that quotes a path escapes the escape.
+                out.truncate(out.trim_end_matches('\\').len());
+                out.push(c);
+                out += rest;
+            }
+            None => out += part,
+        }
+    }
+    out.replace("\\0", "\0")
+}
+
 pub fn create_draft(repo: &Repo, id: &str, raw: &str) -> Result<String> {
     preflight_draft(repo, id)?;
+    scan_file(repo, id, "plan.toml", raw)?;
     let dir = local_dir(repo, id, true)?;
     write_new(&dir, "plan.toml", raw.as_bytes())?;
     Ok(format!("{}/plan.toml", prefix(id)))
 }
 
 pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
+    perform(repo, cmd, json).map_err(|e| conceal(repo, e))
+}
+
+fn perform(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
     use Command::*;
     let id = match &cmd {
         Init { session }
@@ -626,19 +867,17 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
                 let base =
                     base.ok_or("Markdown approval requires --base with the original commit")?;
                 crate::workflow::approve(repo, &state, &base)?;
-                return append(
-                    repo,
-                    &mut state,
-                    Action::Authorized {
-                        by,
-                        digest,
-                        base,
-                        ack_warnings,
-                        single_branch,
-                        gate_receipt,
-                    },
-                    json,
-                );
+                let grant = crate::secrets::grant(repo, &state, &by)?;
+                let action = Action::Authorized {
+                    by,
+                    digest,
+                    base,
+                    ack_warnings,
+                    single_branch,
+                    gate_receipt,
+                    exceptions: grant.as_ref().map_or(vec![], |g| g.exceptions.clone()),
+                };
+                return approve(repo, &mut state, action, grant, json);
             }
             Pause(_) | Abort(_) | Resume(_) | Ready { .. } | Diff { .. } => {}
             _ => return Err("use execute for validated Markdown sessions".into()),
@@ -677,6 +916,11 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
         && repo.rev(&format!("refs/heads/{}", branch(&id, task)))? != *revision
     {
         return Err("not the active submission: task branch has moved".into());
+    }
+    // What a plan and its approval take over stays in the history, and an
+    // archived session is finished.
+    if matches!(cmd, Plan { .. } | Approve { .. } | Archive { .. }) {
+        scan_history(repo, &state, None)?;
     }
     let action = match cmd {
         Pause(c) => Action::Paused {
@@ -751,7 +995,26 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
             return Ok(());
         }
         Plan { .. } => Action::Published,
-        Approve { by, digest, .. } => Action::Approved { by, digest },
+        Approve {
+            by,
+            digest,
+            ack_warnings,
+            ..
+        } => {
+            let grant = crate::secrets::grant(repo, &state, &by)?;
+            if !ack_warnings && let Some(grant) = &grant {
+                let allowed = exceptions(&grant.exceptions).join(", ");
+                return Err(format!(
+                    "the approval takes over exceptions, so it needs --ack-warnings: {allowed}"
+                ));
+            }
+            let action = Action::Approved {
+                by,
+                digest,
+                exceptions: grant.as_ref().map_or(vec![], |g| g.exceptions.clone()),
+            };
+            return approve(repo, &mut state, action, grant, json);
+        }
         Claim { task, by, .. } => {
             let base = repo.rev("HEAD")?;
             claim_base(repo, &state, &task, &base)?;
@@ -851,6 +1114,11 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
         Submit {
             task, by, family, ..
         } => {
+            // The scan first: other errors can name a path that has a finding.
+            // A delegated task has no branch, and its submission is refused.
+            if state.progress(&task)?.child.is_none() {
+                scan_task(repo, &state, &task)?;
+            }
             let (revision, _) = submission(repo, &state, &task)?;
             let families = families(repo, &state, &head)?;
             let family = crate::events::resolve_family(&families, &by, family.as_deref())?;

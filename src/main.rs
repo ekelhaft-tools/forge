@@ -17,12 +17,13 @@ mod operations;
 mod placement;
 mod plugins;
 mod review;
+mod secrets;
 mod session;
 mod update;
 mod usage;
 mod workflow;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use std::{ffi::OsString, path::PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
@@ -332,6 +333,12 @@ enum Command {
         #[command(subcommand)]
         action: Option<plugins::Action>,
     },
+    /// Show and edit the private deny list, and scan for secrets. Output
+    /// never repeats a name or a secret.
+    Secrets {
+        #[command(subcommand)]
+        action: Option<secrets::Action>,
+    },
     /// `forge NAME ARGS…` runs `forge-NAME` from PATH when no built-in
     /// command is named NAME.
     #[command(external_subcommand)]
@@ -347,8 +354,30 @@ struct Control {
     reason: String,
 }
 
+/// Print a usage error like clap does, except for `forge secrets`: the error
+/// quotes the arguments, and someone may have typed a private name there.
+fn usage(error: &clap::Error) -> std::process::ExitCode {
+    let secrets = Cli::command()
+        .ignore_errors(true)
+        .try_get_matches()
+        .is_ok_and(|args| args.subcommand_name() == Some("secrets"));
+    // The parser handles `forge help secrets …` itself.
+    let args: Vec<_> = std::env::args_os().collect();
+    let help = args.windows(2).any(|w| w[0] == "help" && w[1] == "secrets");
+    if !((secrets || help) && error.use_stderr()) {
+        error.exit();
+    }
+    eprintln!(
+        "forge: invalid arguments, see `forge secrets --help`; names come only from stdin, because arguments stay in shell histories"
+    );
+    std::process::ExitCode::from(2)
+}
+
 fn main() -> std::process::ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => return usage(&error),
+    };
     let dir = &cli.directory;
     let mut failed = false;
     let mut code = None;
@@ -428,6 +457,9 @@ fn main() -> std::process::ExitCode {
         Command::Constitution => constitution::show(dir, cli.json),
         Command::Plugins { check, action } => {
             plugins::run(dir, check, action, cli.json).map(|ok| failed = !ok)
+        }
+        Command::Secrets { action } => {
+            secrets::run(dir, action, cli.json).map(|clean| failed = !clean)
         }
         Command::External(args) => {
             plugins::external(dir, &args, cli.json).map(|exit| code = Some(exit))

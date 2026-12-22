@@ -146,11 +146,17 @@ fn briefed(brainstorm: &str, research: Option<&str>) -> Result<()> {
 
 pub fn artifact(path: &Path, input: Artifact, file: &str, json: bool) -> Result<()> {
     let repo = Repo::open(path)?;
+    phase(&repo, input, file, json).map_err(|e| session::conceal(&repo, e))
+}
+
+/// Preview or write the artifact of one phase.
+fn phase(repo: &Repo, input: Artifact, file: &str, json: bool) -> Result<()> {
     let id = &input.session;
     model::id(id)?;
-    let _guard = input.apply.then(|| session::lock(&repo)).transpose()?;
+    let _guard = input.apply.then(|| session::lock(repo)).transpose()?;
     let branch = format!("forge/{id}/session");
     let raw = artifacts::input(&input.file)?.replace("\r\n", "\n");
+    session::scan_file(repo, id, file, &raw)?;
     let mut created = None;
     let dispatcher = if repo.branch != branch && file == "brainstorm.md" {
         repo.clean()?;
@@ -163,7 +169,7 @@ pub fn artifact(path: &Path, input: Artifact, file: &str, json: bool) -> Result<
         {
             return Err(format!("session already exists; inspect {branch}"));
         }
-        let place = crate::placement::Placement::inspect(&repo, &trees)?;
+        let place = crate::placement::Placement::inspect(repo, &trees)?;
         let dest = place.root.join(id).join("session");
         place.check(&dest, &trees)?;
         preparation(&raw, None)?;
@@ -182,7 +188,7 @@ pub fn artifact(path: &Path, input: Artifact, file: &str, json: bool) -> Result<
     let dir = dispatcher.join(session::prefix(id));
     crate::install::parents(&dir, false)?;
     if !session::entries(&dir.join("events"))?.is_empty()
-        || (repo.branch == branch && !session::event_names(&repo, "HEAD", id, true)?.is_empty())
+        || (repo.branch == branch && !session::event_names(repo, "HEAD", id, true)?.is_empty())
     {
         return Err("preserving approved session history".into());
     }
@@ -216,7 +222,7 @@ pub fn artifact(path: &Path, input: Artifact, file: &str, json: bool) -> Result<
     }
     let diff = git::draft_diff("", &raw)?;
     if input.apply {
-        let target = session::local_dir(created.as_ref().unwrap_or(&repo), id, true)?;
+        let target = session::local_dir(created.as_ref().unwrap_or(repo), id, true)?;
         write(&target, file, None, &raw)?;
     }
     session::emit(
@@ -400,7 +406,8 @@ pub fn approve(repo: &Repo, state: &State, base: &str) -> Result<()> {
     validation::check_paths(repo, &head, id, &docs)?;
     dispatcher_delta(repo, state, &head, base).map_err(|_| {
         "base differs outside session artifacts; review the original baseline".to_string()
-    })
+    })?;
+    session::scan_history(repo, state, Some(base))
 }
 
 /// A project that declares the Markdown contract must not silently switch to

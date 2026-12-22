@@ -68,7 +68,8 @@ pub fn split(
     json: bool,
 ) -> Result<()> {
     let _lock = opts.apply.then(|| session::lock(repo)).transpose()?;
-    let (value, text) = prepare(repo, id, key, child, opts, None, Report::default())?;
+    let (value, text) = prepare(repo, id, key, child, opts, None, Report::default())
+        .map_err(|e| session::conceal(repo, e))?;
     session::emit(json, value, text);
     Ok(())
 }
@@ -252,6 +253,8 @@ fn prepare(
     if !markdown {
         Plan::parse(&raw, child)?;
     }
+    let artifact = if markdown { "parent.json" } else { "plan.toml" };
+    session::scan_file(repo, child, artifact, &raw)?;
     let branch = format!("forge/{child}/session");
     if opts.apply {
         if repo.rev("HEAD")? != head {
@@ -296,7 +299,7 @@ fn prepare(
     );
     Ok((
         json!({"session":id,"task":key,"child":child,"branch":branch,"base":base,
-        "path":path,"artifact":if markdown { "parent.json" } else { "plan.toml" },
+        "path":path,"artifact":artifact,
         "draft":raw,"applied":opts.apply,"commit_required":opts.apply}),
         text,
     ))

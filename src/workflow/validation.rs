@@ -5,9 +5,13 @@ use crate::{
     context,
     events::State,
     git::{Blobs, PLAN_LIMIT, Repo},
+    graph::Graph,
+    integration::printable,
     legacy,
     model::{self, Plan, Strategy},
+    plugins,
     review::{Config, Policy},
+    secrets::{self, Exception, Exceptions, Report, Scanner},
     session,
 };
 use serde::Serialize;
@@ -18,6 +22,10 @@ use std::{
     path::Path,
 };
 
+/// The code of a finding of the secret scan.
+const SECRET: &str = "secret";
+/// The code of an exception from it.
+const EXCEPTION: &str = "secret_exception";
 pub(super) const MARKER: &str = "<!-- forge-validation:1 -->\n";
 
 fn project(id: &str, raw: &str, parent: Option<&str>) -> Result<Plan> {
@@ -142,6 +150,112 @@ impl Finding {
             task: String::new(),
             file: String::new(),
             message,
+        }
+    }
+}
+
+/// What the secret scan says about the session's files, and the exceptions
+/// that the approval will take over. The scan's own errors stop validation.
+fn secret_findings(repo: &Repo, id: &str, rev: Option<&str>) -> Result<Vec<Finding>> {
+    let roots = plugins::roots(repo)?;
+    let scanner = Scanner::open(&roots)?;
+    let mut report = Report::default();
+    for (path, text) in super::artifacts::inputs(repo, id, rev)? {
+        report.path(&scanner, "path", &path);
+        report.text(&scanner, &path, &text);
+    }
+    let allowed = Exceptions::load(&roots, id, None)?;
+    let row = |severity, code, file: &str, message| Finding {
+        severity,
+        code,
+        task: String::new(),
+        file: file.into(),
+        message,
+    };
+    let mut rows = vec![];
+    for found in report.split(Some(&allowed)).0 {
+        let remedy = session::remedy(&found.place, " --file");
+        let message = match found.matches {
+            1 => format!("{}: {remedy}", found.rule),
+            n => format!("{} ({n} matches): {remedy}", found.rule),
+        };
+        rows.push(row("error", SECRET, &found.place, message));
+    }
+    for exception in secrets::waiting(repo, id)? {
+        let Exception {
+            reason,
+            findings,
+            private,
+        } = exception;
+        for found in findings {
+            let message = format!("{} allowed: {reason}", found.rule);
+            rows.push(row("warning", EXCEPTION, &found.place, message));
+        }
+        if private > 0 {
+            let names = if private == 1 { "name" } else { "names" };
+            let message = format!("{private} private {names} allowed: {reason}");
+            rows.push(row("warning", EXCEPTION, "", message));
+        }
+    }
+    Ok(rows)
+}
+
+/// Refuse a report that would repeat a finding from `source`: it goes into a
+/// commit, and there an exception for the source does not cover it.
+fn repeated(scanner: &Scanner, source: &str, text: &str, advice: &str) -> Result<()> {
+    match scanner.matches(text).first() {
+        Some(found) => Err(format!(
+            "the report would repeat a finding ({}) from {source}; {advice}",
+            found.rule
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The exceptions that the approval will take over, as lines to show. A name
+/// can come on the deny list after an exception with this name.
+fn waiting(repo: &Repo, scanner: &Scanner, id: &str) -> Result<Vec<String>> {
+    let shown = session::exceptions(&secrets::waiting(repo, id)?);
+    let advice = "allow that finding again with another reason";
+    repeated(scanner, "an exception", &shown.join("\n"), advice)?;
+    Ok(shown)
+}
+
+/// A map as one line of JSON. After a name such as `auth.md` a digest looks
+/// like an assigned secret. If neither of the two is a finding alone, the
+/// first character of the value is escaped, which every release reads as the
+/// same value.
+fn object(scanner: &Scanner, map: &BTreeMap<String, String>) -> String {
+    let clean = |text: &str| scanner.matches(text).is_empty();
+    let entry = |(name, value): (&String, &String)| {
+        let plain = format!("{}:{}", json!(name), json!(value));
+        match value.split_at_checked(1) {
+            Some((first, rest)) if !clean(&plain) && clean(name) && clean(value) => {
+                let first = first.as_bytes()[0];
+                format!("{}:\"\\u00{first:02x}{rest}\"", json!(name))
+            }
+            _ => plain,
+        }
+    };
+    let entries: Vec<_> = map.iter().map(entry).collect();
+    format!("{{{}}}", entries.join(","))
+}
+
+/// The review policy as one line of JSON.
+fn policy_line(scanner: &Scanner, policy: &Policy) -> String {
+    let families = json!(policy.families).to_string();
+    let line = json!(policy).to_string();
+    line.replacen(&families, &object(scanner, &policy.families), 1)
+}
+
+/// Take out of a finding what the scan matches, such as a private name that
+/// is allowed in a path of the plan: in the report it would be a new finding.
+fn redact(scanner: &Scanner, rows: &mut [Finding]) {
+    for row in rows {
+        for text in [&mut row.task, &mut row.file, &mut row.message] {
+            if let Some(found) = scanner.matches(text).first() {
+                *text = format!("not shown, it has a finding ({})", found.rule);
+            }
         }
     }
 }
@@ -310,8 +424,8 @@ fn render(
     docs: &Documents,
     stamp: &str,
     rows: &[Finding],
-    attachments: &BTreeMap<String, String>,
-    review: Option<&Policy>,
+    attachments: &str,
+    review: Option<&str>,
     charter: Option<&str>,
 ) -> (String, &'static str) {
     let errors = rows.iter().filter(|r| r.severity == "error").count();
@@ -329,11 +443,11 @@ fn render(
         "{MARKER}# Validation — {id}\n\nPlan: `{}/plan.md` · {stamp}\n\nPlan SHA-256: `{sha:x}`\n\nInputs: `{fingerprint}`\n\nVerdict: **{verdict}**\n\n",
         session::prefix(id)
     );
-    if !attachments.is_empty() {
-        out.push_str(&format!("Attachments (BLAKE3): {}\n\n", json!(attachments)));
+    if attachments != "{}" {
+        out.push_str(&format!("Attachments (BLAKE3): {attachments}\n\n"));
     }
     if let Some(review) = review {
-        out.push_str(&format!("Review policy: {}\n\n", json!(review)));
+        out.push_str(&format!("Review policy: {review}\n\n"));
     }
     if let Some(sha) = charter {
         out.push_str(&format!("Constitution SHA-256: `{sha}`\n\n"));
@@ -347,7 +461,7 @@ fn render(
             r.severity,
             r.code,
             r.task,
-            r.file.replace('|', "\\|"),
+            printable(&r.file).replace('|', "\\|"),
             r.message.replace(['\r', '\n'], " ").replace('|', "\\|")
         ));
     }
@@ -363,7 +477,10 @@ pub(super) fn check_paths(repo: &Repo, head: &str, id: &str, docs: &Documents) -
         .and_then(|l| l.split_once(" · "))
         .ok_or("invalid validation header")?
         .1;
-    let findings = inspect(repo, head, id, docs)?;
+    let scanner = Scanner::open(&plugins::roots(repo)?)?;
+    let mut findings = inspect(repo, head, id, docs)?;
+    redact(&scanner, &mut findings);
+    findings.extend(secret_findings(repo, id, Some(head))?);
     let attachments = super::artifacts::attachments(repo, id, Some(head))?;
     let review = policy(repo, head, &docs.plan).ok().flatten();
     let charter = charter(repo, head).ok().flatten();
@@ -372,8 +489,8 @@ pub(super) fn check_paths(repo: &Repo, head: &str, id: &str, docs: &Documents) -
         docs,
         stamp,
         &findings,
-        &attachments,
-        review.as_ref(),
+        &object(&scanner, &attachments),
+        review.map(|p| policy_line(&scanner, &p)).as_deref(),
         charter.as_deref(),
     );
     if saved != rendered || verdict == "errors" {
@@ -452,6 +569,19 @@ fn stale(
             || changed)
 }
 
+/// Whether a recorded report has other exceptions than this computer, or
+/// writes the attachments or the policy in the way of an older release.
+fn outdated(saved: &str, current: &str) -> bool {
+    let lines = |report: &str| -> Vec<String> {
+        let row = format!("| warning | {EXCEPTION} |");
+        let parts = ["Attachments (BLAKE3): ", "Review policy: ", &row];
+        let lines = report.lines();
+        let lines = lines.filter(|line| parts.iter().any(|part| line.starts_with(part)));
+        lines.map(str::to_owned).collect()
+    };
+    saved.starts_with(MARKER) && lines(saved) != lines(current)
+}
+
 pub fn committed_phase(repo: &Repo, id: &str, rev: &str, report: &str) -> Result<&'static str> {
     if report.starts_with(MARKER) {
         let docs = Documents::committed(&mut Blobs::open(&repo.root)?, id, rev)?;
@@ -514,11 +644,25 @@ pub fn validate(
     replace: Option<&str>,
     json: bool,
 ) -> Result<()> {
-    model::id(id)?;
     let repo = Repo::open(path)?;
-    let _guard = apply.then(|| session::lock(&repo)).transpose()?;
+    check(path, &repo, id, apply, replace, json).map_err(|e| session::conceal(&repo, e))
+}
+
+fn check(
+    path: &Path,
+    repo: &Repo,
+    id: &str,
+    apply: bool,
+    replace: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    model::id(id)?;
+    // The report has the name of the session in its title.
+    session::scan_files(repo, id, &[])?;
+    let _guard = apply.then(|| session::lock(repo)).transpose()?;
     let local = repo.branch == format!("forge/{id}/session");
     let head = repo.rev(&format!("refs/heads/forge/{id}/session"))?;
+    let rev = (!local).then_some(head.as_str());
     let mut blobs = Blobs::open(&repo.root)?;
     let dir = repo.root.join(session::prefix(id));
     let markdown = if local {
@@ -536,13 +680,26 @@ pub fn validate(
         if apply {
             return Err("recording validation requires plan.md".into());
         }
+        // This report has no rows for the scan, so a finding is an error.
+        session::scan_files(repo, id, &super::artifacts::inputs(repo, id, rev)?)?;
+        let state = local.then(|| session::local(repo, id));
+        let graph = Graph::open(repo).ok();
+        let committed = || Some(&graph.as_ref()?.node(id).ok()?.state);
+        let state = state.as_ref().map_or_else(committed, |s| s.as_ref().ok());
+        // An approval has taken them over.
+        if state.is_none_or(|state| state.approved_by.is_none()) {
+            let scanner = Scanner::open(&plugins::roots(repo)?)?;
+            for allowed in waiting(repo, &scanner, id)? {
+                eprintln!("forge: warning: {allowed}; the approval needs --ack-warnings");
+            }
+        }
         return context::show(path, Some(id.into()), context::Query::Validate, json);
     }
     if apply && !local {
         return Err("record validation on the dispatcher checkout".into());
     }
     let docs = if local {
-        session::local_dir(&repo, id, false)?;
+        session::local_dir(repo, id, false)?;
         Documents::load(|name| read(&dir, name))?
     } else {
         Documents::committed(&mut blobs, id, &head)?
@@ -551,21 +708,51 @@ pub fn validate(
         .validation
         .as_ref()
         .is_some_and(|s| s.starts_with(MARKER))
-        && !session::event_names(&repo, &head, id, true)?.is_empty();
+        && !session::event_names(repo, &head, id, true)?.is_empty();
     if managed && !apply {
+        session::scan_files(repo, id, &super::artifacts::inputs(repo, id, rev)?)?;
         return context::show(path, Some(id.into()), context::Query::Validate, json);
     }
-    let findings = inspect(&repo, &head, id, &docs)?;
-    let attachments = super::artifacts::attachments(&repo, id, (!local).then_some(head.as_str()))?;
-    let review = policy(&repo, &head, &docs.plan);
-    let charter = charter(&repo, &head);
+    let scanner = Scanner::open(&plugins::roots(repo)?)?;
+    let secret = secret_findings(repo, id, rev)?;
+    let found = secret.iter().find(|r| r.severity == "error");
+    if apply && let Some(found) = found {
+        return Err(format!(
+            "the secret scan found {}: {}; the report is not written",
+            printable(&found.file),
+            found.message
+        ));
+    }
+    // Everything else quotes the plan or names files, so it waits.
+    let blocked = found.is_some();
+    let (mut findings, mut attachments) = (vec![], BTreeMap::new());
+    if !blocked {
+        findings = inspect(repo, &head, id, &docs)?;
+        redact(&scanner, &mut findings);
+        attachments = super::artifacts::attachments(repo, id, rev)?;
+    }
+    findings.extend(secret);
+    let review = policy(repo, &head, &docs.plan);
+    let charter = charter(repo, &head);
+    let listed = object(&scanner, &attachments);
+    let policy = review.as_ref().ok().and_then(Option::as_ref);
+    let policy = policy.map(|p| policy_line(&scanner, p));
+    let rename = session::remedy("path", "");
+    for (source, text) in [
+        ("the name of the session", session::prefix(id).as_str()),
+        ("the name of an attachment", &listed),
+        (crate::review::FILE, policy.as_deref().unwrap_or_default()),
+    ] {
+        repeated(&scanner, source, text, &rename)?;
+    }
+    waiting(repo, &scanner, id)?;
     let (report, verdict) = render(
         id,
         &docs,
         &now()?,
         &findings,
-        &attachments,
-        review.as_ref().ok().and_then(Option::as_ref),
+        &listed,
+        policy.as_deref(),
         charter.as_ref().ok().and_then(Option::as_deref),
     );
     let previous = docs.validation.as_deref().map(hash);
@@ -590,7 +777,9 @@ pub fn validate(
     } else {
         docs.validation.as_deref()
     };
-    let stale = saved.is_some_and(|s| stale(s, id, &docs, &attachments, &review, &charter));
+    let stale = saved.is_some_and(|s| {
+        blocked || stale(s, id, &docs, &attachments, &review, &charter) || outdated(s, &report)
+    });
     let digest = saved
         .filter(|_| !stale)
         .map(|s| digest(id, &docs, &docs.plan, s));
@@ -611,7 +800,7 @@ pub fn validate(
     } else {
         "legacy"
     };
-    let plan = legacy::parse(&docs.plan).ok();
+    let plan = legacy::parse(&docs.plan).ok().filter(|_| !blocked);
     let tasks = plan.as_ref().map(|p| p.tasks.len());
     let batches = plan.as_ref().map(|p| &p.order);
     let critical_path = plan

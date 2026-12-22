@@ -2,11 +2,12 @@ use crate::{
     Result, git,
     model::{self, Plan},
     plugins::{Deliveries, Record},
+    secrets::Exception,
     usage::{Ledger, Observed, Usage, Verdict, Work},
 };
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 #[derive(Clone, Copy, Deserialize, Serialize, ValueEnum, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +34,9 @@ pub enum Action {
         ack_warnings: bool,
         single_branch: bool,
         gate_receipt: Option<String>,
+        /// Findings of the secret scan that were allowed before the approval.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exceptions: Vec<Exception>,
     },
     HandedOff {
         by: String,
@@ -64,6 +68,13 @@ pub enum Action {
     Approved {
         by: String,
         digest: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exceptions: Vec<Exception>,
+    },
+    /// The approver allows findings of the secret scan.
+    Excepted {
+        by: String,
+        exception: Exception,
     },
     Claimed {
         task: String,
@@ -163,11 +174,113 @@ impl Action {
             | Self::Aborted { .. }
             | Self::Released { .. }
             | Self::Approved { .. }
+            | Self::Excepted { .. }
             | Self::Claimed { .. }
             | Self::Accepted { .. }
             | Self::Completed { .. }
             | Self::Archived => (None, None),
         }
+    }
+
+    /// What people and agents wrote into this event, by field. Task and
+    /// session IDs come from the plan, and `context` from the delivery log;
+    /// both are scanned there. Fields whose form is fixed are left out.
+    pub fn texts(&self) -> Result<Vec<(&'static str, Cow<'_, str>)>> {
+        let mut texts: Vec<(&'static str, Option<&str>)> = vec![];
+        let (mut granted, mut envelope) = (&[][..], None);
+        // Every variant is listed so that a new text cannot skip the scan
+        // unnoticed.
+        match self {
+            Self::Authorized {
+                by,
+                gate_receipt,
+                exceptions,
+                ..
+            } => {
+                texts.extend([
+                    ("by", Some(&**by)),
+                    ("gate-receipt", gate_receipt.as_deref()),
+                ]);
+                granted = exceptions;
+            }
+            Self::Approved { by, exceptions, .. } => {
+                texts.push(("by", Some(by)));
+                granted = exceptions;
+            }
+            Self::Excepted { by, exception } => {
+                texts.push(("by", Some(by)));
+                granted = std::slice::from_ref(exception);
+            }
+            Self::HandedOff {
+                by,
+                pr,
+                bypass,
+                model,
+                ..
+            } => texts.extend([
+                ("by", Some(&**by)),
+                ("pr", pr.as_deref()),
+                ("bypass", bypass.as_deref()),
+                ("model", model.as_deref()),
+            ]),
+            Self::Paused { by, reason }
+            | Self::Resumed { by, reason }
+            | Self::Aborted { by, reason }
+            | Self::Released { by, reason, .. } => {
+                texts.extend([("by", Some(&**by)), ("reason", Some(reason))]);
+            }
+            Self::Claimed { by, .. } => texts.push(("by", Some(by))),
+            Self::Delegated { by, model, .. } => {
+                texts.extend([("by", Some(&**by)), ("model", model.as_deref())]);
+            }
+            Self::Submitted {
+                by, model, family, ..
+            } => texts.extend([
+                ("by", Some(&**by)),
+                ("model", model.as_deref()),
+                ("family", family.as_deref()),
+            ]),
+            Self::Reviewed {
+                by,
+                note,
+                model,
+                family,
+                ..
+            } => texts.extend([
+                ("by", Some(&**by)),
+                ("note", Some(note)),
+                ("model", model.as_deref()),
+                ("family", family.as_deref()),
+            ]),
+            Self::Verified {
+                receipt,
+                evidence,
+                model,
+                ..
+            } => {
+                texts.extend([("receipt", Some(&**receipt)), ("model", model.as_deref())]);
+                envelope = evidence.as_deref();
+            }
+            Self::Published | Self::Accepted { .. } | Self::Completed { .. } | Self::Archived => {}
+        }
+        for exception in granted {
+            texts.push(("reason", Some(&exception.reason)));
+            texts.extend(
+                exception
+                    .findings
+                    .iter()
+                    .map(|f| ("place", Some(&*f.place))),
+            );
+        }
+        let mut all: Vec<_> = texts
+            .into_iter()
+            .filter_map(|(name, text)| Some((name, Cow::Borrowed(text?))))
+            .collect();
+        if let Some(envelope) = envelope {
+            let raw = serde_json::to_string(envelope).map_err(|e| e.to_string())?;
+            all.push(("evidence", Cow::Owned(raw)));
+        }
+        Ok(all)
     }
 
     /// The usage ledger's view of a work event.
@@ -201,6 +314,7 @@ impl Action {
             | Self::Aborted { .. }
             | Self::Released { .. }
             | Self::Approved { .. }
+            | Self::Excepted { .. }
             | Self::Claimed { .. }
             | Self::Accepted { .. }
             | Self::Completed { .. }
@@ -400,6 +514,9 @@ pub struct State {
     /// Provider deliveries recorded with submissions and reviews, for
     /// analytics.
     pub deliveries: Deliveries,
+    /// What the approver allowed the secret scan to pass, each with the
+    /// digest of its event.
+    pub exceptions: Vec<(String, Exception)>,
     /// Per task, its `Submitted` and `Released` events so far. Unlike
     /// `Progress` it never resets: it names the rounds of delivered context.
     rounds: BTreeMap<String, u64>,
@@ -438,6 +555,7 @@ impl State {
             metrics: Metrics::default(),
             usage: Ledger::default(),
             deliveries: Deliveries::default(),
+            exceptions: vec![],
             rounds: BTreeMap::new(),
             workflow: None,
         }
@@ -456,6 +574,20 @@ impl State {
                     .batch(name)
                     .is_some_and(|(_, b)| b.strategy == model::Strategy::Sequential)
         })
+    }
+
+    /// Only the approver allows findings, also after the last task.
+    pub fn may_except(&self, by: &str) -> Result<()> {
+        if !matches!(self.phase(), "active" | "complete") {
+            return Err(self.phase().into());
+        }
+        match &self.approved_by {
+            Some(approver) if approver == by => Ok(()),
+            Some(approver) => Err(format!(
+                "only {approver}, who approved the session, can allow a finding"
+            )),
+            None => Err("awaiting_approval".into()),
+        }
     }
 
     pub fn acceptable_child(&self) -> bool {
@@ -605,13 +737,14 @@ impl State {
                 "{filename}: version, session, plan or event chain mismatch"
             ));
         }
-        self.apply(event.action)?;
+        self.apply(event.action, &digest)?;
         self.count += 1;
         self.last = Some(digest);
         Ok(())
     }
 
-    fn apply(&mut self, action: Action) -> Result<()> {
+    fn apply(&mut self, action: Action, event: &str) -> Result<()> {
+        let recorded = |e: Vec<Exception>| e.into_iter().map(|e| (event.to_owned(), e)).collect();
         if let Some(reason) = &self.plan.hold {
             return Err(format!("plan on hold: {reason}"));
         }
@@ -657,8 +790,10 @@ impl State {
                 ack_warnings,
                 single_branch,
                 gate_receipt,
+                exceptions,
             } => {
                 model::id(&by)?;
+                exceptions.iter().try_for_each(Exception::check)?;
                 git::oid(&base)?;
                 let contract = self.workflow.as_mut().ok_or("not a Markdown session")?;
                 if self.count != 0 || self.digest != digest {
@@ -675,6 +810,7 @@ impl State {
                 contract.base = base;
                 contract.single_branch = single_branch;
                 self.approved_by = Some(by);
+                self.exceptions = recorded(exceptions);
             }
             Action::HandedOff {
                 by,
@@ -732,12 +868,23 @@ impl State {
                 self.metrics.releases += 1;
                 *self.rounds.entry(task).or_default() += 1;
             }
-            Action::Approved { by, digest } => {
+            Action::Approved {
+                by,
+                digest,
+                exceptions,
+            } => {
                 model::id(&by)?;
+                exceptions.iter().try_for_each(Exception::check)?;
                 if self.approved_by.is_some() || digest != self.digest {
                     return Err("duplicate approval or plan digest mismatch".into());
                 }
                 self.approved_by = Some(by);
+                self.exceptions = recorded(exceptions);
+            }
+            Action::Excepted { by, exception } => {
+                self.may_except(&by)?;
+                exception.check()?;
+                self.exceptions.push((event.to_owned(), exception));
             }
             Action::Claimed { task, by, base } => {
                 model::id(&by)?;
@@ -966,6 +1113,7 @@ impl State {
 mod tests {
     use super::*;
     use crate::plugins::ErrorKind;
+    use serde_json::json;
 
     const PLAN: &str = r#"version = 1
 title = "Record deliveries"
@@ -987,6 +1135,7 @@ verify = ["docs"]
             Action::Approved {
                 by: "lead".into(),
                 digest,
+                exceptions: vec![],
             },
             Action::Claimed {
                 task: "T1".into(),
@@ -997,6 +1146,133 @@ verify = ["docs"]
             write(&mut state, action).unwrap();
         }
         state
+    }
+
+    /// Give every text that a person or an agent writes a value of its own.
+    fn mark(value: &mut serde_json::Value, marks: &mut Vec<String>) {
+        const FREE: [&str; 10] = [
+            "by",
+            "reason",
+            "gate_receipt",
+            "pr",
+            "bypass",
+            "model",
+            "family",
+            "note",
+            "receipt",
+            "place",
+        ];
+        if let Some(fields) = value.as_object_mut() {
+            for (name, value) in fields {
+                if FREE.contains(&name.as_str()) {
+                    marks.push(format!("text {}", marks.len()));
+                    *value = json!(marks.last());
+                } else {
+                    mark(value, marks);
+                }
+            }
+        }
+        for value in value.as_array_mut().into_iter().flatten() {
+            mark(value, marks);
+        }
+    }
+
+    #[test]
+    fn every_free_text_of_an_event_is_scanned() {
+        let allowed = json!({"reason": "", "findings": [
+            {"rule": "jwt", "place": "", "fingerprint": "f"},
+            {"rule": "jwt", "place": "", "fingerprint": "e"}
+        ]});
+        for mut event in [
+            json!({"type": "authorized", "by": "", "digest": "d", "base": "b", "gate_receipt": "",
+                "ack_warnings": true, "single_branch": false, "exceptions": [allowed, allowed]}),
+            json!({"type": "handed_off", "by": "", "revision": "r", "pr": "", "bypass": "", "model": ""}),
+            json!({"type": "paused", "by": "", "reason": ""}),
+            json!({"type": "resumed", "by": "", "reason": ""}),
+            json!({"type": "aborted", "by": "", "reason": ""}),
+            json!({"type": "released", "task": "T1", "by": "", "reason": ""}),
+            json!({"type": "approved", "by": "", "digest": "d", "exceptions": [allowed]}),
+            json!({"type": "excepted", "by": "", "exception": allowed}),
+            json!({"type": "claimed", "task": "T1", "by": "", "base": "b"}),
+            json!({"type": "delegated", "task": "T1", "child": "c", "base": "b", "by": "", "model": ""}),
+            json!({"type": "submitted", "task": "T1", "by": "", "revision": "r", "model": "", "family": ""}),
+            json!({"type": "reviewed", "task": "T1", "by": "", "revision": "r", "decision": "approve",
+                "note": "", "model": "", "family": ""}),
+            json!({"type": "verified", "task": "T1", "revision": "r", "check": "docs",
+                "outcome": "pass", "receipt": "", "model": ""}),
+        ] {
+            let mut marks = vec![];
+            mark(&mut event, &mut marks);
+            let action: Action = serde_json::from_value(event.clone()).unwrap();
+            let texts = action.texts().unwrap();
+            let mut texts: Vec<_> = texts.iter().map(|(_, text)| text.to_string()).collect();
+            texts.sort();
+            marks.sort();
+            assert_eq!(texts, marks, "{event}");
+        }
+    }
+
+    #[test]
+    fn a_receipt_file_is_scanned_as_a_whole() {
+        let receipt = json!({"revision": "r", "check": "docs", "outcome": "pass", "receipt": "ci"});
+        let event = json!({"type": "verified", "task": "T1", "revision": "r", "check": "docs",
+            "outcome": "pass", "receipt": "digest", "evidence": receipt});
+        let action: Action = serde_json::from_value(event).unwrap();
+        let texts = action.texts().unwrap();
+        let (_, text) = texts.iter().find(|(name, _)| *name == "evidence").unwrap();
+        let scanned: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(scanned, receipt);
+    }
+
+    #[test]
+    fn a_history_without_exceptions_is_written_as_before() {
+        let approved = Action::Approved {
+            by: "lead".into(),
+            digest: "d".into(),
+            exceptions: vec![],
+        };
+        let raw = r#"{"type":"approved","by":"lead","digest":"d"}"#;
+        assert_eq!(serde_json::to_string(&approved).unwrap(), raw);
+        assert!(serde_json::from_str::<Action>(raw).is_ok());
+    }
+
+    #[test]
+    fn only_well_formed_exceptions_of_the_approver_are_replayed() {
+        let except = |by: &str, exception: serde_json::Value| Action::Excepted {
+            by: by.into(),
+            exception: serde_json::from_value(exception).unwrap(),
+        };
+        let print = "0123456789abcdef".repeat(2);
+        let one = |rule: &str, print: &str| {
+            serde_json::json!({"reason": "an example", "findings": [
+                {"rule": rule, "place": "a.md:1", "fingerprint": print}
+            ]})
+        };
+        let mut state = claimed();
+        for (by, exception) in [
+            ("alice", one("jwt", &print)),
+            ("lead", one("private-name", &print)),
+            ("lead", one("jwt", "short")),
+            ("lead", one("jwt", &print.to_uppercase())),
+            ("lead", serde_json::json!({"reason": "an example"})),
+            ("lead", serde_json::json!({"reason": " ", "private": 1})),
+        ] {
+            assert!(write(&mut state, except(by, exception)).is_err());
+        }
+        write(&mut state, except("lead", one("jwt", &print))).unwrap();
+        let private = serde_json::json!({"reason": "an example", "private": 2});
+        write(&mut state, except("lead", private)).unwrap();
+        assert_eq!(state.exceptions.len(), 2);
+        assert_eq!(
+            state.exceptions.last().unwrap().0,
+            state.last.clone().unwrap()
+        );
+        let paused = Action::Paused {
+            by: "lead".into(),
+            reason: "wait".into(),
+        };
+        write(&mut state, paused).unwrap();
+        assert!(write(&mut state, except("lead", one("jwt", &print))).is_err());
     }
 
     fn write(state: &mut State, action: Action) -> Result<String> {

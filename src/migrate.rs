@@ -283,6 +283,10 @@ fn sources(repo: &Repo, opts: &Options) -> Result<BTreeMap<String, String>> {
 }
 
 pub fn run(repo: &Repo, opts: Options, json: bool) -> Result<()> {
+    migrate(repo, opts, json).map_err(|e| session::conceal(repo, e))
+}
+
+fn migrate(repo: &Repo, opts: Options, json: bool) -> Result<()> {
     let refs = sources(repo, &opts)?;
     let mut blobs = Blobs::open(&repo.root)?;
     let mut reports = Vec::new();
@@ -304,6 +308,19 @@ pub fn run(repo: &Repo, opts: Options, json: bool) -> Result<()> {
                 return Err(e);
             }
             report.notes.push(e);
+        }
+        if let Some(plan) = &report.plan
+            && let Err(e) = session::scan_file(repo, &report.target, "plan.toml", plan)
+        {
+            if !opts.all {
+                return Err(e);
+            }
+            report.phase = "incompatible";
+            report.notes.push(e);
+        }
+        // They quote the old plan, also when no new one comes of it.
+        for note in &mut report.notes {
+            *note = session::conceal(repo, std::mem::take(note));
         }
         if opts.apply {
             apply(repo, &mut report, &opts)?;

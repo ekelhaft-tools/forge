@@ -958,12 +958,14 @@ providers either.
 
 Notes reach the packet or row as `plugins.NAME`, an array in the
 provider's order. `plugins_truncated.NAME` is `{"kept": K, "dropped": D}`
-when the budget dropped notes, and `plugin_errors.NAME` holds the `kind`
-and `message` of a failed call:
+when the budget dropped notes, `plugins_withheld.NAME` counts notes that
+the [secret scan](#secret-scan) kept back, with its rules, and
+`plugin_errors.NAME` holds the `kind` and `message` of a failed call:
 
 ```json
 {"plugins": {"notes": [{"text": "parse errors carry the line"}]},
  "plugins_truncated": {"notes": {"kept": 1, "dropped": 2}},
+ "plugins_withheld": {"notes": {"count": 1, "rules": ["github-token"]}},
  "plugin_errors": {"tracker": {"kind": "timeout",
                                "message": "no answer within 10 s"}}}
 ```
@@ -1118,6 +1120,247 @@ names met in tree order.
 Shared memory across sessions is planned as the first provider,
 `forge-memory`, in its own repository.
 
+### Secret scan
+
+Commits, events and plans travel with a branch and stay. Before FORGE writes
+one, it scans it for secrets and for names that you keep on a private list.
+A finding stops the command, except in notes and logs from other programs.
+It says where and which rule, never what:
+
+```text
+the secret scan found config/dev.toml:3: github-token; remove it, or allow it with `forge secrets allow --task T1`
+```
+
+The scan needs no setup, no network and no other program, and nothing
+switches it off. An [exception](#exceptions) covers one finding, needs a
+reason and is on record.
+
+These commands also check their other errors and blockers: `secrets`,
+`validate`, `execute`, `migrate`, `approve`, `claim`, `submit`, `review`,
+`verify`, `release`, `pause`, `resume`, `abort`, `archive` and the ones for
+artifacts, plans, tasks and sessions. They show the rule instead of an error
+that would repeat a finding. Others may not check them, see
+[Limits](#limits).
+
+| Command or step | Scans | On a finding |
+| --- | --- | --- |
+| implement reply of `execute`, `submit` | the task's commits since the claim, their messages and paths, and uncommitted changes | refuses; uncommitted changes stay uncommitted |
+| every event, every reply to `execute` | text fields such as notes, receipts, reasons, `by`, `model` and the PR address | refuses, a batch as a whole; reword it |
+| writes of artifacts, drafts, migrations and splits, `abort` | content and names, also in the preview | refuses; a preview that removes a secret names its place instead of showing the difference |
+| `validate` | the session's artifacts | a row with the code `secret`; `--apply` writes no report. A native or an approved session has no such rows: the command fails |
+| `approve`, native `plan` | the artifacts and all commits since the session began | refuses |
+| `handoff` request, `archive` | all commits of the session | a blocker instead of the request |
+| [provider notes](#plugins) | each note, `version` and error message | the note is withheld, and `plugins_withheld.NAME` has the count and the rules; a `version` or message becomes `withheld: RULE` |
+| logs of [configured checks](#optional-hooks) and `checks.md` | the finished log | `log_findings` next to the result, and at once on stderr for a configured check; the outcome and the receipt stay |
+
+Commits are scanned one by one, so a secret that a later commit removes is
+found. Only added lines count: what the base already has is no finding.
+Merges are compared with their first parent. A text that occurs several
+times in one file is reported at its first place only, so look for it in the
+rest of the file as well.
+
+#### Look at findings
+
+```sh
+"$F" secrets check demo --json       # what the session adds
+"$F" secrets check demo T1 --json    # one task's commits and uncommitted changes
+"$F" secrets check --file notes.md   # one file, also outside this checkout
+```
+
+Run `secrets check` and `secrets allow` for a session in its dispatcher
+checkout. All `secrets` commands need a Git repository around them.
+
+The scan is read-only and exits 1 on a finding. `findings` has `place` and
+`rule`, and `matches` when one place has more than one. `excepted` lists
+allowed findings with their reason. `unscanned` lists what was skipped:
+binary files, files over 16 MiB, and `COMMIT:history` where a shallow clone
+lacks the parents. Skipped files do not block; every command that skips one
+says so.
+
+| Place | Where |
+| --- | --- |
+| `FILE:LINE` | an artifact or an uncommitted change |
+| `COMMIT:FILE:LINE` | a line that this commit adds |
+| `COMMIT:message:LINE` | the commit's message |
+| `path`, `COMMIT:path` | a changed path whose name is the finding, so it is not shown |
+| `path:LINE`, `COMMIT:path:LINE` | a line in such a file |
+| `DIGEST.log:LINE` | the log of a check, under `forge-checks` in the Git common directory |
+| `name:session`, `name:task` | the session's name or a task's ID, both parts of branch names |
+| `field:NAME` | a field of a reply or a command |
+
+#### Rules
+
+- Tokens with a known prefix: `aws-access-key`, `github-token`,
+  `gitlab-token`, `slack-token`, `slack-webhook`, `stripe-key`,
+  `anthropic-key`, `openai-key`, `google-api-key`, `npm-token`,
+  `pypi-token`, `huggingface-token`, `docker-token`, `digitalocean-token`,
+  `sendgrid-key`, `shopify-token`, `linear-key`, `age-key`, and `jwt`.
+- `private-key`: a PEM or PGP private-key header with key material after it.
+- `url-password`: `scheme://user:password@` with at least 8 characters, a
+  letter and a digit.
+- `assigned-secret`: a random-looking value of 16 to 256 characters assigned
+  to a name with `secret`, `token`, `password`, `passwd`, `pwd`, `api_key`,
+  `access_key`, `private_key`, `credential` or `auth`.
+- `private-name`: a name on your deny list.
+
+#### Private names
+
+Hosts, customers and the names of other projects have no shape that a rule
+could know. Put them on the deny list, one per line on stdin, so that they
+stay out of your shell history:
+
+```sh
+"$F" secrets add                 # names that no repository may contain
+"$F" secrets add --except-here   # names that only this repository may contain
+"$F" secrets remove              # take names off the list
+"$F" secrets                     # counts and the state of the key, never a name
+```
+
+The list is `~/.forge/secrets.toml`, readable only by you. It holds keyed
+hashes, made with the secret in `~/.forge/plugins.key`, and never belongs in
+a repository. FORGE cannot show the names again. A damaged list, or a list
+from another key, stops every scan until you restore it, or remove it and
+add the names again. Adding a name again does not end its exemption from
+`--except-here`; remove it first.
+
+A name counts without case and separators: `Some-Host`, `somehost` and
+`some_host` are the same. It needs 4 to 64 letters and digits in at most
+four parts. FORGE finds it as a whole word or as a chain of words joined by
+a single `-`, `_`, `.` or space, not inside a longer word.
+
+#### Exceptions
+
+Remove a real secret; an exception is for a false positive or a harmless
+example:
+
+```sh
+"$F" secrets allow demo assigned-secret docs/setup.md:12 \
+  --by owner --reason "example value from the public manual"
+```
+
+- Copy rule and place from the finding. `--task T1` finds it in that task's
+  commits and uncommitted changes. `--file DRAFT` finds it in a draft that
+  was refused; its place is `.forge/sessions/SESSION/FILE:LINE`. FORGE scans
+  again and refuses a finding that is not there. One exception covers every
+  match of the rule at its place, and the output says how many.
+- An exception holds for the same rule, path and text in this session, also
+  on another line or in a later commit. Another text, file or session needs
+  its own.
+- **Before approval** exceptions are in `~/.forge/secrets/exceptions.json`
+  on this computer. `validate` lists them as `secret_exception` warnings,
+  for a native session on stderr, so approval needs `--ack-warnings`. A new
+  exception makes a saved report stale. Whoever approves must have allowed
+  them: to take over what somebody else allowed, allow it again. The
+  approval event then records them.
+- **After approval** only the approver can allow a finding, and the event
+  log records it. Commit the event before the next step. An entry that only
+  the local file has does not count.
+- For a private name the log holds only the reason and a count; rule, place
+  and fingerprint stay in the local file, with the event that counts them.
+  When the file is lost, allow the name again. When more entries belong to
+  an event than it counts, none of them holds; an entry without an event
+  never holds and does not affect the others.
+- Reasons, notes and other fields have no exceptions: reword them. When the
+  ID of a task's owner or of the approver is on the deny list, allow it here
+  with `forge secrets add --except-here`.
+
+The log identifies a text by a fingerprint with the key in
+`~/.forge/plugins.key`. Nobody without this key can test a guess against it,
+and no exception holds without it: on another computer, or with a new key,
+every allowed finding is one again. Allow it again there. Never replace an
+existing key file: the deny list that belongs to it becomes unusable.
+
+FORGE releases without the secret scan cannot replay sessions that have
+exceptions; sessions without them stay readable.
+
+#### A finding in a commit
+
+FORGE names the commit and never rewrites it. A secret that reached a commit
+counts as leaked: replace it where it is used, first. Then:
+
+- In commits that were not submitted yet, rewrite them in the task's
+  checkout, for example with `git commit --amend`, and reply again. This
+  includes what a Git hook added to the commit.
+- In a commit that the session branch already has, events name the commits,
+  so a rewrite breaks the session. Allow the finding with the reason that the
+  secret was replaced, or start a successor session.
+- An exception removes nothing. Whoever pushes the branch publishes the
+  commit with everything in it. Check that first, above all for a private
+  name.
+
+#### Use a full scanner as well
+
+The built-in rules are few and precise. For broad rules run a program such
+as gitleaks or trufflehog as a [configured check](#optional-hooks):
+
+```toml
+[checks]
+secrets = ["sh", "-c", "exec gitleaks git --no-banner --verbose --redact --log-opts=\"origin/main..$FORGE_REVISION\""]
+```
+
+A native task requires it with `verify = ["secrets"]`. A Markdown task has
+the one check `checks`: put the command into `checks.md` or into the program
+configured under that name. `--verbose` lists the places. Keep `--redact`,
+because the check log is stored.
+
+#### Limits
+
+The scan catches mistakes. It does not stop someone who wants to hide a
+secret, and it misses:
+
+- secrets under neutral names, passwords without a digit, encoded or split
+  secrets, binary files and files over 16 MiB
+- assigned values over 256 characters, and values where a character outside
+  `A-Za-z0-9+/_-=.~`, such as `!` or `#`, comes within the first 16
+- URL passwords that look like a template: `$NAME`, `${NAME}`, `{name}`
+- a PGP key with six or more header lines
+- private names inside longer words, with `%20` for a space, with decomposed
+  Unicode characters, or with `ß` for `ss`
+- author names and e-mail addresses of commits, the text of a signed tag
+  that a merge commit carries, and the content of nested repositories
+- a token or a private name directly after a terminal sequence that moves the
+  cursor, and a private name with a sequence or a line break inside; colours
+  before it and `ESC[K` are no obstacle
+
+Also know:
+
+- `--by` is a statement, as with approvals. A program with access to your
+  files can write exceptions, or test names against your key.
+- Two private names that one person allows for the same reason can give
+  identical events. If such an event is discarded and a crash interrupts the
+  next one, or if two checkouts add it independently, FORGE can take one of
+  these names for the other. Give each private name a reason of its own.
+- A header of a private key in prose with a long mixed run after it is
+  reported and needs an exception.
+- Renaming a file that has an old secret is a new finding, and an exception
+  is bound to the path, so a rename needs a new one.
+- An artifact whose own name is a finding has to be renamed, also when an
+  exception allows the name, because the validation report lists it. The same
+  holds for a private name in the session's name and in
+  `.forge/review.toml`. Or allow the name in this repository with
+  `secrets add --except-here`. When you put a name on the list that the
+  reason of an exception has, allow that finding again with another reason.
+- In its rows the report conceals a finding, for example an allowed private
+  name in a path that a task owns: `not shown, it has a finding
+  (private-name)`.
+- `execute` writes the task's ID instead of its title into the commit message
+  when the title has a finding, also an allowed one.
+- Commands that only read, such as `status`, `context` and `next`, show the
+  session files as they are, also a secret in a draft that you wrote by hand
+  and did not validate yet. `artifact remove` repeats the name it was given.
+- The errors of commands such as `status`, `context`, `next`, `handoff`,
+  `dispatch`, `integrate`, `report`, `checks` and `tree`, and errors about the
+  usage of any command, repeat their arguments. Do not pass a secret or a
+  private name as an argument.
+- An error about a wrong type in your own `plugins.toml` can quote a private
+  name that contains a character which the error escapes.
+- When the list or its key cannot be read, no provider runs, and the packet
+  says so in `plugin_errors.registry`.
+- `forge next` can still show `handoff` while `execute` reports the blocker:
+  `next` does not scan.
+- A scan that you interrupt can leave a temporary directory behind that only
+  you can read.
+
 ### Cross-family review
 
 The rule requires that the approving reviewer of a task reports a different
@@ -1238,9 +1481,13 @@ test = ["cargo", "test", "--locked"]
 - A configured check runs in the clean task checkout with `FORGE_SESSION`,
   `FORGE_TASK`, `FORGE_REVISION` and `FORGE_CHECK`. Exit zero passes. The
   receipt references BLAKE3 digests of the argv and combined output. Logs
-  stay under the Git common directory at `forge-checks/<digest>.log`. A
-  failed check returns work for correction. Interrupted checks or changed
-  checkouts cannot supply a passing result. Unmapped checks emit `verify`.
+  stay under the Git common directory at `forge-checks/<digest>.log`. The
+  [secret scan](#secret-scan) lists its findings in a log as `log_findings`,
+  at most 20, and the number of further ones as `log_findings_omitted`. A log
+  that it cannot scan, such as a binary one, has the reason in
+  `log_unscanned`. A failed check returns work for correction. Interrupted
+  checks or changed checkouts cannot supply a passing result. Unmapped checks
+  emit `verify`.
 - For TOML sessions the optional **ticket connector** receives `protocol`, `session`, a stable
   `snapshot` digest, per-issue task records in `issues` and target states in
   `desired` (`pending`, `in_progress`, `blocked`, `done`) on stdin at a stop.

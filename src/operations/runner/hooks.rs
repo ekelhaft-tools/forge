@@ -1,6 +1,7 @@
 //! Only the explicit operator configuration supplies executable names and argv.
 //! Plans select declared checks by name; they cannot supply command strings.
-use super::{Answer, Outcome, Repo, Request, Result, Value, git, json, model, session};
+use super::{Answer, Outcome, Repo, Request, Result, Value, git, json, model, plugins, session};
+use crate::secrets::{self, Report, Scanner};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -59,7 +60,7 @@ impl Config {
         Ok(config)
     }
 
-    pub fn check(&self, repo: &Repo, packet: &Request) -> Result<Answer> {
+    pub fn check(&self, repo: &Repo, packet: &Request) -> Result<(Answer, Logged)> {
         let name = packet.context["check"].as_str().ok_or("missing check")?;
         let dir = packet.context["worktree"]
             .as_str()
@@ -70,16 +71,18 @@ impl Config {
             .env("FORGE_TASK", packet.task.as_deref().ok_or("missing task")?)
             .env("FORGE_REVISION", &packet.revision)
             .env("FORGE_CHECK", name);
-        let (code, digest) = logged(repo, &mut cmd, name)?;
+        let log = logged(repo, &mut cmd, name)?;
         let spec = blake3::hash(json!(argv).to_string().as_bytes());
-        Ok(Answer::Verified {
+        let (code, digest) = (log.code, log.digest);
+        let answer = Answer::Verified {
             outcome: if code == 0 {
                 Outcome::Pass
             } else {
                 Outcome::Fail
             },
             receipt: format!("local:exit={code}:argv={spec}:log={digest}"),
-        })
+        };
+        Ok((answer, log))
     }
 
     /// Converge to desired state. The connector deduplicates by snapshot ID;
@@ -132,7 +135,59 @@ impl Config {
     }
 }
 
-pub(super) fn logged(repo: &Repo, cmd: &mut Command, name: &str) -> Result<(i32, blake3::Hash)> {
+/// How many findings of one log a result lists.
+const LOG_FINDINGS: usize = 20;
+
+/// A finished command and its log.
+pub(super) struct Logged {
+    pub code: i32,
+    pub digest: blake3::Hash,
+    report: Report,
+}
+
+impl Logged {
+    /// Add what the secret scan says about the log to a result. The log is
+    /// local and stays as it is, and so do the outcome and the receipt.
+    pub fn attach(&self, row: &mut Value) {
+        let (findings, _) = self.report.split(None);
+        if !findings.is_empty() {
+            row["log_findings"] = json!(findings[..findings.len().min(LOG_FINDINGS)]);
+        }
+        if findings.len() > LOG_FINDINGS {
+            row["log_findings_omitted"] = json!(findings.len() - LOG_FINDINGS);
+        }
+        if let Some(skipped) = self.report.unscanned.first() {
+            row["log_unscanned"] = json!(skipped.reason);
+        }
+    }
+
+    /// The same as lines of text, with the name of a configured check.
+    pub fn text(row: &Value) -> String {
+        let check = row["check"].as_str();
+        let check = check.map_or(String::new(), |name| format!("check {name}: "));
+        let mut text = String::new();
+        for found in row["log_findings"].as_array().into_iter().flatten() {
+            let field = |name: &str| found[name].as_str().unwrap_or_default().to_owned();
+            text += &format!("{check}{}\t{}", field("place"), field("rule"));
+            if let Some(matches) = found["matches"].as_u64() {
+                text += &format!("\t{matches} matches");
+            }
+            text += "\n";
+        }
+        if let Some(omitted) = row["log_findings_omitted"].as_u64() {
+            text += &format!("{check}{omitted} more findings in the log\n");
+        }
+        if let Some(reason) = row["log_unscanned"].as_str() {
+            text += &format!("{check}log not scanned: {reason}\n");
+        }
+        text
+    }
+}
+
+/// Run a command with its output in a log, and scan the log.
+pub(super) fn logged(repo: &Repo, cmd: &mut Command, name: &str) -> Result<Logged> {
+    // A broken deny list fails before the command runs, not after.
+    let scanner = Scanner::open(&plugins::roots(repo)?)?;
     let logs = repo.common()?.join("forge-checks");
     std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
     let mut log = tempfile::NamedTempFile::new_in(&logs).map_err(|e| e.to_string())?;
@@ -148,10 +203,16 @@ pub(super) fn logged(repo: &Repo, cmd: &mut Command, name: &str) -> Result<(i32,
     let mut hash = blake3::Hasher::new();
     std::io::copy(&mut log, &mut hash).map_err(|e| e.to_string())?;
     let digest = hash.finalize();
-    match log.persist_noclobber(logs.join(format!("{digest}.log"))) {
+    let file = format!("{digest}.log");
+    match log.persist_noclobber(logs.join(&file)) {
         Ok(_) => {}
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e.to_string()),
     }
-    Ok((code, digest))
+    let report = secrets::check_text(&scanner, &logs.join(&file), &file)?;
+    Ok(Logged {
+        code,
+        digest,
+        report,
+    })
 }

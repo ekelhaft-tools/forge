@@ -113,13 +113,21 @@ fn content(
     file: &str,
     blobs: &mut Blobs,
 ) -> Result<String> {
-    let dir = session::prefix(id);
-    let raw = if let Some(rev) = rev {
-        blobs.read(rev, &format!("{dir}/{file}"), PLAN_LIMIT)?
+    optional(repo, id, rev, file, blobs)?.ok_or_else(|| format!("missing {file}"))
+}
+
+fn optional(
+    repo: &Repo,
+    id: &str,
+    rev: Option<&str>,
+    file: &str,
+    blobs: &mut Blobs,
+) -> Result<Option<String>> {
+    if let Some(rev) = rev {
+        blobs.read(rev, &format!("{}/{file}", session::prefix(id)), PLAN_LIMIT)
     } else {
-        read(&session::local_dir(repo, id, false)?, file)?
-    };
-    raw.ok_or_else(|| format!("missing {file}"))
+        read(&session::local_dir(repo, id, false)?, file)
+    }
 }
 
 pub(super) fn attachments(
@@ -136,6 +144,32 @@ pub(super) fn attachments(
         }
     }
     Ok(extra)
+}
+
+/// The path and text of every file that a person or an agent wrote for the
+/// session: all but the generated report and records. A native plan is one.
+pub(super) fn inputs(repo: &Repo, id: &str, rev: Option<&str>) -> Result<Vec<(String, String)>> {
+    let mut blobs = Blobs::open(&repo.root)?;
+    let mut files = names(repo, id, rev)?;
+    files.retain(|file| !matches!(file.as_str(), "validation.md" | "status.md" | "aborted.md"));
+    let mut inputs = files
+        .into_iter()
+        .map(|file| Ok((content(repo, id, rev, &file, &mut blobs)?, file)))
+        .collect::<Result<Vec<_>>>()?;
+    if rev.is_none() && !repo.root.join(session::prefix(id)).exists() {
+        return Ok(vec![]);
+    }
+    // Only a delegated session has a link to its parent.
+    for file in ["plan.toml", "parent.json"] {
+        if let Some(raw) = optional(repo, id, rev, file, &mut blobs)? {
+            inputs.push((raw, file.into()));
+        }
+    }
+    let path = |file| format!("{}/{file}", session::prefix(id));
+    Ok(inputs
+        .into_iter()
+        .map(|(raw, file)| (path(file), raw))
+        .collect())
 }
 
 fn inspect(repo: &Repo, id: &str, name: Option<&str>, json: bool) -> Result<()> {
@@ -275,9 +309,13 @@ fn check_change(dir: &Path, file: &str, after: Option<&str>) -> Result<()> {
 
 pub fn run(path: &Path, cmd: Command, json: bool) -> Result<()> {
     let repo = Repo::open(path)?;
+    command(path, &repo, cmd, json).map_err(|e| session::conceal(&repo, e))
+}
+
+fn command(path: &Path, repo: &Repo, cmd: Command, json: bool) -> Result<()> {
     let (edit, source, create, remove) = match cmd {
-        Command::List { session } => return inspect(&repo, &session, None, json),
-        Command::Show { session, name } => return inspect(&repo, &session, Some(&name), json),
+        Command::List { session } => return inspect(repo, &session, None, json),
+        Command::Show { session, name } => return inspect(repo, &session, Some(&name), json),
         Command::Add {
             session,
             name,
@@ -320,10 +358,10 @@ pub fn run(path: &Path, cmd: Command, json: bool) -> Result<()> {
     crate::install::parents(&dir, false)?;
     let generated = name == "validation.md" && !remove;
     let _guard = (edit.apply && !generated)
-        .then(|| session::lock(&repo))
+        .then(|| session::lock(repo))
         .transpose()?;
     let head = repo.rev("HEAD")?;
-    let draft = editable(&repo, id, name, &dir, &head)?;
+    let draft = editable(repo, id, name, &dir, &head)?;
     let before = read(&dir, name)?;
     if create && before.is_some() {
         return Err(format!("preserving existing {name}"));
@@ -366,8 +404,14 @@ pub fn run(path: &Path, cmd: Command, json: bool) -> Result<()> {
     if before == after {
         return Err("no changes to artifact".into());
     }
+    if let Some(raw) = &after {
+        session::scan_file(repo, id, name, raw)?;
+    }
     check_change(&dir, name, after.as_deref())?;
-    let diff = git::draft_diff(
+    let diff = session::difference(
+        repo,
+        id,
+        name,
         before.as_deref().unwrap_or_default(),
         after.as_deref().unwrap_or_default(),
     )?;
@@ -380,7 +424,7 @@ pub fn run(path: &Path, cmd: Command, json: bool) -> Result<()> {
             return Err("checkout or artifact changed; preview again".into());
         }
         if let Some(raw) = &after {
-            let dir = session::local_dir(&repo, id, true)?;
+            let dir = session::local_dir(repo, id, true)?;
             write(&dir, name, before.as_deref(), raw)?;
         } else {
             fs::remove_file(dir.join(name)).map_err(|e| e.to_string())?;

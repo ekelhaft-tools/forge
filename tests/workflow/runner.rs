@@ -13,6 +13,9 @@ mod markdown;
 mod plugins;
 #[path = "review.rs"]
 mod review;
+#[cfg(unix)]
+#[path = "secrets.rs"]
+mod secrets;
 #[path = "usage.rs"]
 mod usage;
 
