@@ -1603,18 +1603,29 @@ fn status_path() -> Result<PathBuf> {
     Ok(install::home()?.join(STATUS))
 }
 
-/// A missing, oversized or corrupt status file starts fresh.
+/// The status file at `path`; a missing one has no statuses. An error starts
+/// with the path.
+fn read_status(path: &Path) -> Result<StatusFile> {
+    let Some(raw) = read(path, STATUS_LIMIT)? else {
+        return Ok(StatusFile::default());
+    };
+    serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The status file at `path`; one that cannot be read starts fresh.
 fn load_status(path: &Path) -> StatusFile {
-    read(path, STATUS_LIMIT)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+    read_status(path).unwrap_or_default()
 }
 
 /// The status of every provider called so far, by name.
 pub fn statuses() -> Result<BTreeMap<String, Status>> {
     Ok(load_status(&status_path()?).providers)
+}
+
+/// [`statuses`], but a status file that cannot be read is an error that
+/// starts with its path.
+pub fn readable_statuses() -> Result<BTreeMap<String, Status>> {
+    Ok(read_status(&status_path()?)?.providers)
 }
 
 /// Record a call's outcome. Callers report a failure and go on: a status
@@ -2263,8 +2274,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("status.json");
         assert!(load_status(&path).providers.is_empty());
-        fs::write(&path, "{not json").unwrap();
-        assert!(load_status(&path).providers.is_empty());
+        assert!(read_status(&path).unwrap().providers.is_empty());
+        for (damage, needle) in [
+            ("{not json".to_owned(), "key must be a string"),
+            (" ".repeat(STATUS_LIMIT + 1), "larger than 1024 KiB"),
+        ] {
+            fs::write(&path, damage).unwrap();
+            assert!(load_status(&path).providers.is_empty());
+            let error = read_status(&path).map(|_| ()).unwrap_err();
+            let rest = error.strip_prefix(&format!("{}: ", path.display()));
+            assert!(rest.is_some_and(|e| e.starts_with(needle)), "{error}");
+        }
         fs::write(
             &path,
             r#"{"providers":{"notes":{"failures":2,"failing_since":"t1"}}}"#,

@@ -1,6 +1,6 @@
 use super::{Graph, MAX_DEPTH};
 use crate::{
-    Command, Result,
+    Command, Result, context,
     git::{self, Repo},
     model,
     session::emit,
@@ -227,19 +227,26 @@ pub fn projection(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
         total.unresolved,
         total.longest_chain
     );
-    let mut usage = None;
+    // The sections only analytics has: reported usage and provider deliveries.
+    let mut sections = None;
     if kind == "analytics" {
         text.push_str(&format!(
             "\n{} change requests / {} reviews · {} failures / {} checks",
             total.change_requests, total.reviews, total.failed_checks, total.checks
         ));
         let mut ledgers = vec![];
+        let mut deliveries = crate::plugins::Deliveries::default();
         for (name, _) in &order {
-            ledgers.push((name.as_str(), &graph.node(name)?.state.usage));
+            let state = &graph.node(name)?.state;
+            ledgers.push((name.as_str(), &state.usage));
+            context::add_deliveries(&mut deliveries, state.deliveries.clone());
         }
-        let (value, summary) = crate::usage::summarize(&ledgers, prices.as_ref());
-        text.push_str(&format!("\n{summary}"));
-        usage = Some(value);
+        let (usage, summary) = crate::usage::summarize(&ledgers, prices.as_ref());
+        text.push_str(&format!(
+            "\n{summary}\n{}",
+            context::deliveries_text(&deliveries)
+        ));
+        sections = Some((usage, deliveries));
     }
     let mut bytes = serde_json::to_vec(&ancestors)
         .map_err(|e| e.to_string())?
@@ -299,8 +306,9 @@ pub fn projection(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
     }
     let mut value = json!({"scope":"local_committed_native","session":id,"cursor":cursor,
     "ancestors":ancestors,"unchanged_subtrees":unchanged,"totals":total,"omitted":order.len()-rows.len(),"sessions":rows});
-    if let Some(usage) = usage {
+    if let Some((usage, deliveries)) = sections {
         value["usage"] = usage;
+        value["context"] = json!(deliveries);
     }
     emit(json, value, text);
     Ok(())

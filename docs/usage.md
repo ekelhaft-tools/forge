@@ -373,7 +373,9 @@ handoff · shop/checkout · 2026-03-04 · complete; open the pull request
 needs a decision or an action from a person. Run each printed `forge …`
 line inside that repository; `--json` carries its `checkout` path and
 `args`. Run a `plugin` item's line in a repository the provider applies
-to: elsewhere `plugins --check` skips the provider and its item stays.
+to, one whose root commit is among the item's `repos`: elsewhere
+`plugins --check` skips the provider and its item stays. For the status
+file item, any repository that a provider applies to will do.
 
 Repositories come from three places:
 
@@ -1022,10 +1024,16 @@ order and content do.
   candidates by reading the logs, without Git, and looks up this
   repository's own log only when one holds an entry for the same session,
   task, role and round, or cannot be read; a repository without providers
-  normally runs no Git for this. Older histories replay unchanged; replay
-  checks only the form of each record, so histories stay readable across
-  releases that record more or fewer fingerprints. FORGE releases without
-  plugins cannot replay events that carry `context`.
+  normally runs no Git for this. The logs of all repositories are read, at
+  about 10 to 15 ms per full 4 MiB log: with a release build on an Apple M2
+  Max, a `review` took 195 ms without logs, 208 ms with one full log and
+  385 ms with twenty (medians of ten runs). Under heavy load a log took up
+  to 30 ms of CPU time, or just over 50 ms with the shortest possible
+  entries. It takes some 5,800 packets with five notes from each of two
+  providers within 30 days to fill a log. Older histories replay unchanged;
+  replay checks only the form of each record, so histories stay readable
+  across releases that record more or fewer fingerprints. FORGE releases
+  without plugins cannot replay events that carry `context`.
 
 Events are committed and travel with the session branch, so `context`
 holds only provider names, versions, sizes, counts, error kinds and keyed
@@ -1062,15 +1070,38 @@ written, they warn (`--check` as `status_error`) and carry on. `forge
 plugins` shows that status.
 
 `forge inbox` lists a local `plugin` item for each provider registered now
-whose last call failed, with `failing_since`, the count as `failures` and
-the last `error`. Its repository, session and checkout are `null`. A
-successful call clears the item, and a provider removed from the registry
-leaves none. A malformed registry is one item with the error kind
-`registry`, and a status file that is damaged, over 1 MiB or not a regular
-file one with the kind `status` (a missing file is not an item); either
-replaces the provider items. The registry item points to `plugins`, the
-others to `plugins --check`. `inbox` only reads these files: it calls no
-provider and writes nothing.
+whose last call failed, with the provider's `repos`, `failing_since`, the
+count as `failures` and the last `error`. Its repository, session and
+checkout are `null`. A successful call clears the item, and a provider
+removed from the registry leaves none. `plugins --check` calls only the
+providers that apply to its repository, so run it in one whose root commit
+is among the `repos`; the text output says so below the command:
+
+```text
+plugin · provider notes · 2026-03-05 · failing since 2026-03-04T08:12:40.518203Z, 3 failures in a row, last exit: exit code 1
+  forge plugins --check
+  run it in a repository the provider applies to; elsewhere the item stays
+```
+
+A provider whose `repos` are empty is never called, so no call can clear its
+item, and the text says that instead. Add a root commit and run the check in
+that repository, or remove the provider.
+
+A malformed registry is one item with the error kind `registry`, and a
+status file that is damaged, over 1 MiB or not a regular file one with the
+kind `status` (a missing file is not an item); either replaces the provider
+items. The registry item points to `plugins`, the others to
+`plugins --check`. `inbox` only reads these files: it calls no provider and
+writes nothing.
+
+The next call of any provider replaces a broken status file. Remove it
+yourself in two cases:
+
+- A directory is in its place, or a file in place of `~/.forge/plugins`.
+  `plugins --check` then says `Status not saved`, in JSON as `status_error`,
+  and still exits 0 when the calls succeed.
+- No registered provider applies to any of your repositories, so none is
+  called.
 
 `forge analytics` adds a `context` object with a `providers` map: per
 provider the `deliveries`, `errors` by kind, `trimmed` deliveries and
@@ -1081,7 +1112,8 @@ failed call counts only under its error kind, so a provider's attempts are
 its deliveries plus its errors. The sum lists at most 256 provider names,
 the first met in session name order; the attempts of further names add to
 `unlisted`, and `omitted` sums `context_omitted`. `analytics --recursive`
-does not include the object yet.
+has the same object for the whole tree, with each session counted once and
+names met in tree order.
 
 Shared memory across sessions is planned as the first provider,
 `forge-memory`, in its own repository.
@@ -1396,9 +1428,10 @@ same pin. Ordinary leaf integrations still require `complete`.
 `tree` (depth 0–32), `context --recursive` (one level, bounded) and
 `analytics --recursive` summarize **committed** native sessions. Delegated
 nodes contribute their child leaf counts and dependency depth;
-`analytics --recursive` sums reported usage over the whole tree. Use `--since
-CURSOR` for an identical tree/context query, or repeat `--known HASH` with
-full subtree hashes to omit unchanged branches while retaining their totals.
+`analytics --recursive` sums reported usage and recorded
+[provider deliveries](#plugins) over the whole tree. Use `--since CURSOR`
+for an identical tree/context query, or repeat `--known HASH` with full
+subtree hashes to omit unchanged branches while retaining their totals.
 Use `next --recursive` for live decisions and `handoff SESSION TASK --json`
 for local scope and the parent contract.
 

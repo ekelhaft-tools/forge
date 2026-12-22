@@ -686,29 +686,20 @@ pub fn run(dir: &Path, repos: &[PathBuf], only: bool, json: bool) -> Result<()> 
     Ok(())
 }
 
-/// Where `forge plugins` keeps provider statuses, below the home directory.
-const STATUS_FILE: &str = ".forge/plugins/status.json";
-/// The size `forge plugins` reads at most.
-const STATUS_LIMIT: u64 = 1024 * 1024;
-
 /// Local `plugin` items: a malformed registry, an unreadable status file, or
 /// each provider registered now whose last call failed. They belong to no
 /// repository, session or checkout. Reads the registry and the status file
 /// only: no provider call, no lock, no write. Each item comes with its text.
 fn plugin_items() -> Vec<(serde_json::Value, String)> {
-    use crate::plugins::Registry;
+    use crate::plugins::{Registry, readable_statuses};
     // Without a home directory there is no registry, as for execute.
-    let Ok(path) = Registry::path() else {
+    if Registry::path().is_err() {
         return vec![];
-    };
+    }
     let registry = match Registry::load() {
         Ok(registry) => registry,
         Err(e) => {
-            // Name the file from the home directory, never by absolute path.
-            let message = match e.strip_prefix(&format!("{}: ", path.display())) {
-                Some(rest) => format!("~/.forge/plugins.toml: {rest}"),
-                None => e,
-            };
+            let message = from_home(e);
             let details = json!({"provider":null,"error":{"kind":"registry","message":message}});
             let reason = format!("malformed: {message}");
             return vec![plugin_item(
@@ -716,6 +707,7 @@ fn plugin_items() -> Vec<(serde_json::Value, String)> {
                 None,
                 &reason,
                 &["plugins"],
+                None,
                 details,
             )];
         }
@@ -723,9 +715,11 @@ fn plugin_items() -> Vec<(serde_json::Value, String)> {
     if registry.providers.is_empty() {
         return vec![];
     }
-    let statuses = match crate::install::home().and_then(|home| provider_statuses(&home)) {
+    // Unlike its writers, which start a damaged file afresh, report it.
+    let statuses = match readable_statuses() {
         Ok(statuses) => statuses,
-        Err(message) => {
+        Err(e) => {
+            let message = from_home(e);
             let details = json!({"provider":null,"error":{"kind":"status","message":message}});
             let reason = format!("cannot show provider failures: {message}");
             let item = plugin_item(
@@ -733,6 +727,7 @@ fn plugin_items() -> Vec<(serde_json::Value, String)> {
                 None,
                 &reason,
                 &["plugins", "--check"],
+                Some("run it in a repository a provider applies to; elsewhere the item stays"),
                 details,
             );
             return vec![item];
@@ -756,22 +751,32 @@ fn plugin_items() -> Vec<(serde_json::Value, String)> {
                     .as_ref()
                     .map_or("error unknown".into(), ToString::to_string)
             );
-            let details = json!({"provider":p.name,"failing_since":s.failing_since,
-                "failures":s.failures,"error":s.last_error});
+            let details = json!({"provider":p.name,"repos":p.repos,
+                "failing_since":s.failing_since,"failures":s.failures,"error":s.last_error});
             let subject = format!("provider {}", p.name);
             let args = ["plugins", "--check"];
-            plugin_item(&subject, s.last_call.as_deref(), &reason, &args, details)
+            // `plugins --check` calls only the providers of its repository.
+            let hint = if p.repos.is_empty() {
+                "no call can clear it: the provider's repos are empty; \
+                 add a root commit or remove the provider"
+            } else {
+                "run it in a repository the provider applies to; elsewhere the item stays"
+            };
+            let updated = s.last_call.as_deref();
+            plugin_item(&subject, updated, &reason, &args, Some(hint), details)
         })
         .collect()
 }
 
 /// One local item in the shape of the others, without repository, session,
-/// revision or checkout, plus `details`; and its text, escaped.
+/// revision or checkout, plus `details`; and its text, escaped. The text ends
+/// with `hint`, which tells where, or that nowhere, the command helps.
 fn plugin_item(
     subject: &str,
     updated: Option<&str>,
     reason: &str,
     args: &[&str],
+    hint: Option<&str>,
     details: serde_json::Value,
 ) -> (serde_json::Value, String) {
     let reason = short(&integration::printable(reason));
@@ -783,42 +788,26 @@ fn plugin_item(
     let date = updated
         .map(|d| format!("{} · ", integration::printable(d.get(..10).unwrap_or(d))))
         .unwrap_or_default();
-    let text = format!(
+    let mut text = format!(
         "{} · {subject} · {date}{reason}\n  forge {}\n",
         Kind::Plugin.name(),
         args.join(" ")
     );
+    if let Some(hint) = hint {
+        text.push_str(&format!("  {hint}\n"));
+    }
     (item, text)
 }
 
-/// The provider statuses `forge plugins` keeps. A missing file has none.
-/// Unlike its writers, which start a damaged file afresh, this reports it.
-fn provider_statuses(home: &Path) -> Result<BTreeMap<String, crate::plugins::Status>> {
-    use std::io::Read;
-    #[derive(serde::Deserialize)]
-    struct File {
-        #[serde(default)]
-        providers: BTreeMap<String, crate::plugins::Status>,
-    }
-    let path = home.join(STATUS_FILE);
-    let fail = |e: &dyn std::fmt::Display| format!("~/{STATUS_FILE}: {e}");
-    // Check the kind before opening: a FIFO would block the open.
-    match std::fs::metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(fail(&e)),
-        Ok(meta) if !meta.is_file() => return Err(fail(&"not a regular file")),
-        Ok(_) => {}
-    }
-    let mut raw = String::new();
-    std::fs::File::open(&path)
-        .and_then(|file| file.take(STATUS_LIMIT + 1).read_to_string(&mut raw))
-        .map_err(|e| fail(&e))?;
-    if raw.len() as u64 > STATUS_LIMIT {
-        return Err(fail(&"larger than 1024 KiB"));
-    }
-    serde_json::from_str::<File>(&raw)
-        .map(|file| file.providers)
-        .map_err(|e| fail(&e))
+/// An error that starts with a path below the home directory, with that path
+/// named from `~`: output never shows where the home directory is.
+fn from_home(error: String) -> String {
+    let below = crate::install::home().ok().and_then(|home| {
+        // Joining nothing ends the directory with its separator.
+        let home = home.join("").display().to_string();
+        error.strip_prefix(&home).map(|rest| format!("~/{rest}"))
+    });
+    below.unwrap_or(error)
 }
 
 #[cfg(test)]

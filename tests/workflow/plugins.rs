@@ -621,6 +621,18 @@ fn check_reports_results_when_the_status_cannot_be_saved() {
     assert_eq!(check["status_error"], Value::Null);
 }
 
+/// One task, for a plan that awaits approval.
+const ONE: &str = r#"version = 1
+title = "Deliver notes"
+[[task]]
+id = "T1"
+title = "Write the page"
+kind = "docs"
+owns = ["one.md"]
+depends = []
+verify = ["docs"]
+"#;
+
 #[test]
 fn inbox_lists_provider_failures_and_broken_plugin_files_last() {
     let env = Env::new();
@@ -659,15 +671,33 @@ fn inbox_lists_provider_failures_and_broken_plugin_files_last() {
         failing["items"][1],
         json!({"kind": "plugin", "repository": null, "session": null, "revision": null,
                "updated": status["last_call"], "reason": reason, "checkout": null,
-               "args": ["plugins", "--check"], "provider": "flaky", "failing_since": since,
-               "failures": 2, "error": {"kind": "exit", "message": message}})
+               "args": ["plugins", "--check"], "provider": "flaky", "repos": env.roots(),
+               "failing_since": since, "failures": 2,
+               "error": {"kind": "exit", "message": message}})
     );
     let date = &status["last_call"].as_str().unwrap()[..10];
     let item = format!("plugin · provider flaky · {date} · {reason}\n  forge plugins --check\n");
+    let hint = "  run it in a repository the provider applies to; elsewhere the item stays\n";
     assert_eq!(
         text(),
-        format!("{items_text}{item}2 waiting · 1 repository\n")
+        format!("{items_text}{item}{hint}2 waiting · 1 repository\n")
     );
+
+    // A provider that applies nowhere any more is never called again, so the
+    // item says what else helps.
+    let program = flaky.to_str().unwrap();
+    env.registry(&format!("[context.flaky]\ncommand = [{program:?}]\n"));
+    env.json(&["plugins", "--check"], true);
+    let mut nowhere = failing.clone();
+    nowhere["items"][1]["repos"] = json!([]);
+    assert_eq!(inbox(), nowhere);
+    let hint = "  no call can clear it: the provider's repos are empty; \
+                add a root commit or remove the provider\n";
+    assert_eq!(
+        text(),
+        format!("{items_text}{item}{hint}2 waiting · 1 repository\n")
+    );
+    env.registry(&env.scoped("flaky", &flaky, ""));
 
     // Messages are escaped in text, whatever the status file holds.
     let file = env.home.join(".forge/plugins/status.json");
@@ -686,30 +716,55 @@ fn inbox_lists_provider_failures_and_broken_plugin_files_last() {
         "one\ntwo \u{1b}[31m"
     );
 
-    // A damaged status file is a local item too and hides no other item.
-    for damage in ["{damaged", "directory"] {
+    // Up to 1 MiB the status file is read; what it holds is unchanged.
+    let limit = 1024 * 1024;
+    let padded = |size: usize| format!("{saved}{}", " ".repeat(size - saved.len()));
+    fs::write(&file, padded(limit)).unwrap();
+    assert_eq!(inbox(), failing);
+
+    // A status file that cannot be read is a local item too and hides no
+    // other item. A FIFO would block a reader that opens it.
+    let irregular = "not a regular file";
+    for (damage, problem) in [
+        ("damaged", "key must be a string at line 1 column 2"),
+        ("oversized", "larger than 1024 KiB"),
+        ("fifo", irregular),
+        ("directory", irregular),
+    ] {
         fs::remove_file(&file).unwrap();
-        if damage == "directory" {
-            fs::create_dir(&file).unwrap();
-        } else {
-            fs::write(&file, damage).unwrap();
+        match damage {
+            "damaged" => fs::write(&file, "{damaged").unwrap(),
+            "oversized" => fs::write(&file, padded(limit + 1)).unwrap(),
+            "fifo" => assert!(
+                Command::new("mkfifo")
+                    .arg(&file)
+                    .status()
+                    .unwrap()
+                    .success()
+            ),
+            _ => fs::create_dir(&file).unwrap(),
         }
         let damaged = inbox();
         assert_eq!(damaged["kinds"], json!({"approve": 1, "plugin": 1}));
         assert_eq!(damaged["items"][0], plain["items"][0]);
-        let item = &damaged["items"][1];
-        assert_eq!(item["provider"], Value::Null);
-        assert_eq!(item["error"]["kind"], "status");
-        assert_eq!(item["args"], json!(["plugins", "--check"]));
-        let message = item["error"]["message"].as_str().unwrap();
-        assert!(
-            message.starts_with("~/.forge/plugins/status.json: "),
-            "{message}"
+        let message = format!("~/.forge/plugins/status.json: {problem}");
+        let reason = format!("cannot show provider failures: {message}");
+        assert_eq!(
+            damaged["items"][1],
+            json!({"kind": "plugin", "repository": null, "session": null, "revision": null,
+                   "updated": null, "reason": reason, "checkout": null,
+                   "args": ["plugins", "--check"], "provider": null,
+                   "error": {"kind": "status", "message": message}})
         );
-        let shown = text();
-        let line = format!("plugin · status file · cannot show provider failures: {message}\n");
-        assert!(shown.contains(&line), "{shown}");
-        assert!(shown.ends_with("2 waiting · 1 repository\n"), "{shown}");
+        assert_eq!(
+            text(),
+            format!(
+                "{items_text}plugin · status file · {reason}\n  \
+                 forge plugins --check\n  \
+                 run it in a repository a provider applies to; elsewhere the item stays\n\
+                 2 waiting · 1 repository\n"
+            )
+        );
         // Without a registry the status file is not read.
         let registry = env.home.join(".forge/plugins.toml");
         let entry = fs::read_to_string(&registry).unwrap();
@@ -1538,13 +1593,19 @@ fn repositories_without_providers_ignore_other_logs_and_keys_differ() {
         analytics["context"],
         json!({"providers": {}, "unlisted": 0, "omitted": 0})
     );
+    let sections = "\nUsage: not reported (2 work events)\nContext providers: no calls recorded\n";
     let shown = plain.text(&["analytics", "demo"]);
-    assert!(
-        shown.ends_with(
-            "\nUsage: not reported (2 work events)\nContext providers: no calls recorded\n"
-        ),
-        "{shown}"
-    );
+    assert!(shown.ends_with(sections), "{shown}");
+    let tree = plain.d.repo.run(&["analytics", "demo", "--recursive"]);
+    assert_eq!(tree["context"], analytics["context"]);
+    let shown = plain.text(&["analytics", "demo", "--recursive"]);
+    assert!(shown.ends_with(sections), "{shown}");
+    // The other projections of the tree have no such section.
+    for args in [&["tree", "demo"][..], &["context", "demo", "--recursive"]] {
+        assert_eq!(plain.d.repo.run(args)["context"], Value::Null, "{args:?}");
+        let shown = plain.text(args);
+        assert!(!shown.contains("Context providers"), "{shown}");
+    }
 
     // A provider registered later leaves the existing history unchanged and
     // records from then on.
@@ -1658,16 +1719,18 @@ fn a_timeout_a_trim_and_a_zero_packet_budget_end_to_end_and_in_analytics() {
             "wide": {"deliveries": 1, "errors": {}, "trimmed": 0, "bytes": 100 + 17 * 1024}},
             "unlisted": 0, "omitted": 0})
     );
+    let section = "\nContext providers: 3 attempts = 2 delivered + 1 failed · 1 trimmed · 17708 bytes\
+         \n  slow: 1 attempt = 0 delivered + 1 failed · 0 trimmed · 0 bytes · failed: timeout 1\
+         \n  tight: 1 attempt = 1 delivered + 0 failed · 1 trimmed · 200 bytes\
+         \n  wide: 1 attempt = 1 delivered + 0 failed · 0 trimmed · 17508 bytes\n";
     let shown = s.text(&["analytics", "demo"]);
-    assert!(
-        shown.ends_with(
-            "\nContext providers: 3 attempts = 2 delivered + 1 failed · 1 trimmed · 17708 bytes\
-             \n  slow: 1 attempt = 0 delivered + 1 failed · 0 trimmed · 0 bytes · failed: timeout 1\
-             \n  tight: 1 attempt = 1 delivered + 0 failed · 1 trimmed · 200 bytes\
-             \n  wide: 1 attempt = 1 delivered + 0 failed · 0 trimmed · 17508 bytes\n"
-        ),
-        "{shown}"
-    );
+    assert!(shown.ends_with(section), "{shown}");
+
+    // Without delegated sessions the tree adds up to the same.
+    let tree = s.d.repo.run(&["analytics", "demo", "--recursive"]);
+    assert_eq!(tree["context"], analytics["context"]);
+    let shown = s.text(&["analytics", "demo", "--recursive"]);
+    assert!(shown.ends_with(section), "{shown}");
 }
 
 #[test]
@@ -1744,33 +1807,25 @@ fn held_locks_and_broken_logs_never_block_execute() {
     fs::rename(&moved, &logs).unwrap();
 }
 
-/// One task, to be split into a child session.
-const ONE: &str = r#"version = 1
-title = "Deliver notes"
-[[task]]
-id = "T1"
-title = "Write the page"
-kind = "docs"
-owns = ["one.md"]
-depends = []
-verify = ["docs"]
-"#;
-
 #[test]
 fn a_delegated_child_session_records_only_its_own_deliveries() {
     let s = Session::new();
     let notes = s.recorder("notes");
     s.notes_in(&notes, "demo", "T1", json!(["for the parent"]));
+    s.notes_in(&notes, "demo", "T2", json!(["for the parent's own task"]));
     s.notes_in(&notes, "sub", "T1", json!(["for the child"]));
     s.register(&s.scoped("notes", &notes, ""));
-    let start = s.d.start(ONE);
+    let start = s.d.start(TWO);
+    // The parent keeps T2 and records its delivery.
+    let start =
+        s.d.implement(by_task(&start["requests"], "T2"), "second page");
     // A handoff row of the parent's task, which has the same id, role and
     // round as the child's.
     s.handoff("T1", "implementer");
     let split = json!({"result":"split","child":"sub","tasks":[
         {"id":"T1","title":"Child page","kind":"docs","owns":["one.md"],"verify":["docs"],"depends":[]}
     ]});
-    s.d.reply(&start["requests"][0], split, None);
+    s.d.reply(by_task(&start["requests"], "T1"), split, None);
     let trees = s.d.repo.run(&["worktrees"]);
     let sub = trees["worktrees"]
         .as_array()
@@ -1794,12 +1849,46 @@ fn a_delegated_child_session_records_only_its_own_deliveries() {
     );
     commit(&dispatcher);
     let child = s.d.run();
-    let request = &child["requests"][0];
-    assert_eq!(request["session"], "sub", "{child}");
+    let request = child["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|request| request["session"] == "sub")
+        .unwrap_or_else(|| panic!("{child}"));
     assert_eq!(request["plugins"], json!({"notes": ["for the child"]}));
     s.d.implement(request, "child page");
     assert_eq!(
         context_in(&dispatcher.join(".forge/sessions/sub"), "submitted", "T1"),
         json!([s.record("notes", &[json!("for the child")])])
     );
+
+    // Recursive analytics adds up the tree below the named session; plain
+    // analytics counts that session alone.
+    let context = |deliveries: u64, bytes: usize| {
+        json!({"providers": {"notes": {"deliveries": deliveries, "errors": {}, "trimmed": 0,
+            "bytes": bytes}}, "unlisted": 0, "omitted": 0})
+    };
+    let own = json!("for the parent's own task").to_string().len();
+    let delegated = json!("for the child").to_string().len();
+    for (args, expected) in [
+        (&["analytics", "demo"][..], context(1, own)),
+        (&["analytics", "sub"], context(1, delegated)),
+        (
+            &["analytics", "demo", "--recursive"],
+            context(2, own + delegated),
+        ),
+        (&["analytics", "sub", "--recursive"], context(1, delegated)),
+    ] {
+        assert_eq!(s.d.repo.run(args)["context"], expected, "{args:?}");
+    }
+    // Outside a session branch and without a name it covers every session.
+    let detached = s.d.repo.root.with_file_name("detached");
+    let path = detached.to_str().unwrap();
+    git(
+        &s.d.repo.root,
+        &["worktree", "add", "-q", "--detach", path, "HEAD"],
+    );
+    let all = s.d.repo.at(&detached, &["analytics", "--recursive"]);
+    assert_eq!(all["session"], Value::Null);
+    assert_eq!(all["context"], context(2, own + delegated));
 }
