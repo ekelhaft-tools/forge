@@ -9,6 +9,7 @@ use crate::{
     graph::Graph,
     model::{self, Task},
     placement::{self, Placement},
+    plugins::{self, Emitted, PacketBudget, Purpose, TaskRef},
     session::{self, branch, emit},
 };
 pub(crate) use runner::require_owned_edit;
@@ -1108,6 +1109,11 @@ impl<'a> Snapshot<'a> {
                         "Use the verify request from forge execute. If it names checks_file, preview forge checks for this task and run the reviewed selection on the designated host.",
                     _ => "No worker handoff authorized; follow the dispatcher action.",
                 });
+                // Only a handoff asks providers: `next` is polled often and
+                // stays fast and free of side effects.
+                if let Some(role) = inferred {
+                    self.deliver(t, role, &mut row);
+                }
             }
             budget += row.to_string().len();
             if !handoff && budget > 10 * 1024 {
@@ -1160,5 +1166,39 @@ impl<'a> Snapshot<'a> {
             "approved_by":s.approved_by,"events":s.count,"tasks":rows,"parallel":group,"omitted":s.plan.tasks.len()-rows.len()});
         emit(json, output, text);
         Ok(())
+    }
+
+    /// Add provider notes to the handoff row of `task` for `role`, outside
+    /// any hash, trimmed to the budget at the dispatcher revision, and log
+    /// the delivery before the row is printed. Never fails.
+    fn deliver(&self, task: &Task, role: &str, row: &mut serde_json::Value) {
+        let round = self.state.round(&task.id);
+        let task = TaskRef {
+            session: self.state.session.clone(),
+            task: task.id.clone(),
+            role: role.into(),
+            owns: task.owns.clone(),
+        };
+        let collected = plugins::collect(
+            self.repo,
+            &self.head,
+            Purpose::Handoff,
+            std::slice::from_ref(&task),
+        );
+        if !collected.is_empty() {
+            let limit = PacketBudget::at(self.repo, &self.head).0;
+            let delivery = collected.delivery(&task.key(), limit);
+            delivery.attach(row);
+            plugins::log(
+                || self.placement.as_ref().map_err(Clone::clone),
+                &collected,
+                &[Emitted {
+                    task: &task,
+                    round,
+                    request_id: None,
+                    delivery: &delivery,
+                }],
+            );
+        }
     }
 }

@@ -9,6 +9,7 @@ use super::{
     Graph, Repo, Result, Snapshot, Task, Worktree, emit, git, json, model, placement, session,
 };
 use crate::events::{Decision, Outcome, cross_family_approval, resolve_family};
+use crate::plugins::{self, Delivery, Emitted, PacketBudget, Purpose, TaskRef};
 use crate::usage::Usage;
 use hooks::Config;
 use serde::{Deserialize, Serialize};
@@ -176,6 +177,10 @@ struct Request {
     revision: String,
     #[serde(flatten)]
     context: Value,
+    /// Provider notes, set only after `request_id` is computed: a changed
+    /// note never invalidates a pending reply.
+    #[serde(flatten)]
+    delivery: Delivery,
 }
 
 impl Request {
@@ -193,6 +198,8 @@ impl Request {
             task: task.map(|t| t.id.clone()),
             revision: revision.into(),
             context,
+            // Empty, so it adds nothing to the hashed JSON.
+            delivery: Delivery::default(),
         };
         // A sibling's commit must not invalidate an outstanding task request.
         packet.request_id = blake3::hash(json!(&packet).to_string().as_bytes())
@@ -200,6 +207,77 @@ impl Request {
             .to_string();
         packet
     }
+
+    /// The task a provider sees, for implement and review requests only.
+    fn task_ref(&self) -> Option<TaskRef> {
+        let role = match self.request {
+            "implement" => "implementer",
+            "review" => "reviewer",
+            _ => return None,
+        };
+        let owns = self.context["owns"]
+            .as_array()
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(TaskRef {
+            session: self.session.clone(),
+            task: self.task.clone()?,
+            role: role.into(),
+            owns,
+        })
+    }
+}
+
+/// Complete the implement and review requests about to be emitted with
+/// provider notes. Each provider in scope is called once with all of them,
+/// at the root's dispatcher revision `head`; each packet is trimmed to the
+/// budget at its own session's dispatcher revision. The delivery log learns
+/// of each packet before it is printed, so a reply finds its entry. Never
+/// fails.
+fn deliver(repo: &Repo, graph: &Graph, trees: &[Worktree], head: &str, requests: &mut [Request]) {
+    let tasks: Vec<(usize, TaskRef)> = requests
+        .iter()
+        .enumerate()
+        .filter_map(|(index, r)| r.task_ref().map(|task| (index, task)))
+        .collect();
+    let refs: Vec<TaskRef> = tasks.iter().map(|(_, task)| task.clone()).collect();
+    let collected = plugins::collect(repo, head, Purpose::Execute, &refs);
+    if collected.is_empty() {
+        return;
+    }
+    let mut limits = BTreeMap::new();
+    for (index, task) in &tasks {
+        let limit = *limits.entry(task.session.clone()).or_insert_with(|| {
+            let rev = graph.nodes.get(&task.session).map_or(head, |n| &n.head);
+            PacketBudget::at(repo, rev).0
+        });
+        requests[*index].delivery = collected.delivery(&task.key(), limit);
+    }
+    let packets: Vec<Emitted<'_>> = tasks
+        .iter()
+        .map(|(index, task)| {
+            let request = &requests[*index];
+            Emitted {
+                task,
+                round: graph
+                    .nodes
+                    .get(&task.session)
+                    .map_or(0, |n| n.state.round(&task.task)),
+                request_id: Some(&request.request_id),
+                delivery: &request.delivery,
+            }
+        })
+        .collect();
+    plugins::log(
+        || placement::Placement::inspect(repo, trees),
+        &collected,
+        &packets,
+    );
 }
 
 #[derive(Serialize)]
@@ -731,6 +809,11 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
             }
         }
         drop(lock);
+        // Providers run once per command, on the packets it emits, without
+        // holding the writer lock.
+        if let Some(node) = graph.nodes.get(root) {
+            deliver(repo, &graph, &trees, &node.head, &mut pass.requests);
+        }
         let status = if !opts.apply {
             "preview"
         } else if phase == "archived" {

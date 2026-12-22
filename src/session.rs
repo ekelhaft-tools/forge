@@ -337,6 +337,25 @@ fn append(repo: &Repo, state: &mut State, action: Action, json: bool) -> Result<
     Ok(())
 }
 
+/// What providers delivered for a manual submission or review in the task's
+/// current round, by handoff or execute. Never fails the command.
+fn delivered(repo: &Repo, state: &State, task: &str, role: &str) -> crate::plugins::Context {
+    let place = || {
+        let trees = repo.worktrees(&Repo::refs(&repo.root)?)?;
+        crate::placement::Placement::inspect(repo, &trees)
+    };
+    crate::plugins::context(
+        place,
+        &crate::plugins::Wanted {
+            session: &state.session,
+            task,
+            role,
+            round: state.round(task),
+            request_id: None,
+        },
+    )
+}
+
 /// Only inspect evidence at the pinned commit. An advancing upstream is
 /// fine, but a discarded pin or a missing integration is not.
 fn gate(repo: &Repo, gate: &model::Gate, base: &str) -> Result<()> {
@@ -835,6 +854,7 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
             let (revision, _) = submission(repo, &state, &task)?;
             let families = families(repo, &state, &head)?;
             let family = crate::events::resolve_family(&families, &by, family.as_deref())?;
+            let context = delivered(repo, &state, &task, "implementer");
             Action::Submitted {
                 task,
                 by,
@@ -842,6 +862,8 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
                 model: None,
                 usage: None,
                 family,
+                context: context.records,
+                context_omitted: context.omitted,
             }
         }
         Review {
@@ -855,6 +877,7 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
         } => {
             let families = families(repo, &state, &head)?;
             let family = crate::events::resolve_family(&families, &by, family.as_deref())?;
+            let context = delivered(repo, &state, &task, "reviewer");
             Action::Reviewed {
                 task,
                 by,
@@ -864,6 +887,8 @@ pub fn execute(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
                 model: None,
                 usage: None,
                 family,
+                context: context.records,
+                context_omitted: context.omitted,
             }
         }
         Verify {

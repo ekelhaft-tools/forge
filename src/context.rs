@@ -118,6 +118,8 @@ pub(crate) struct View {
     metrics: crate::events::Metrics,
     #[serde(skip)]
     usage: crate::usage::Ledger,
+    #[serde(skip)]
+    deliveries: crate::plugins::Deliveries,
     #[serde(flatten)]
     pub(crate) summary: Summary,
     pub(crate) digest: Option<String>,
@@ -140,6 +142,7 @@ impl View {
             summary,
             metrics: Default::default(),
             usage: Default::default(),
+            deliveries: Default::default(),
             digest: None,
             approved_by: None,
             events: 0,
@@ -201,6 +204,7 @@ impl View {
         view.events = state.count;
         view.metrics = state.metrics;
         view.usage = state.usage;
+        view.deliveries = state.deliveries;
         view.last_event = state.last;
         let batches: BTreeMap<_, _> = state
             .plan
@@ -467,6 +471,7 @@ pub fn analytics(
     let mut total_events = 0;
     let mut events = crate::events::Metrics::default();
     let mut ledgers = vec![];
+    let mut deliveries = crate::plugins::Deliveries::default();
     for (id, rev) in &refs {
         let mut view = match snapshot(&repo, &mut blobs, id, rev) {
             Ok(view) => view,
@@ -497,6 +502,7 @@ pub fn analytics(
                 events.accepted += m.accepted;
                 events.peak_claims = events.peak_claims.max(m.peak_claims);
                 ledgers.push((id.as_str(), std::mem::take(&mut view.usage)));
+                add_deliveries(&mut deliveries, std::mem::take(&mut view.deliveries));
                 &mut native
             }
         };
@@ -528,14 +534,115 @@ pub fn analytics(
     );
     let ledgers: Vec<_> = ledgers.iter().map(|(id, l)| (*id, l)).collect();
     let (usage, usage_text) = crate::usage::summarize(&ledgers, prices.as_ref());
+    let context_text = deliveries_text(&deliveries);
     session::emit(
         json,
         json!({"scope":"local_committed_refs","session":filter,"total":refs.len(),"native":native,"legacy":legacy,
         "held":held,"event_count":total_events,"events":events,"no_plan":no_plan,"incompatible":errors,
-        "usage":usage}),
-        format!("{text}\n{usage_text}"),
+        "usage":usage,"context":deliveries}),
+        format!("{text}\n{usage_text}\n{context_text}"),
     );
     Ok(())
+}
+
+/// Provider names a sum over sessions lists, as many as one session does.
+const PROVIDER_NAMES: usize = 256;
+
+/// Add one session's provider deliveries to a sum over sessions; counters
+/// saturate. The sum lists at most [`PROVIDER_NAMES`] names, the first met in
+/// session order; the attempts of further names add to `unlisted`.
+pub(crate) fn add_deliveries(
+    sum: &mut crate::plugins::Deliveries,
+    session: crate::plugins::Deliveries,
+) {
+    sum.unlisted = sum.unlisted.saturating_add(session.unlisted);
+    sum.omitted = sum.omitted.saturating_add(session.omitted);
+    for (name, totals) in session.providers {
+        if sum.providers.len() >= PROVIDER_NAMES && !sum.providers.contains_key(&name) {
+            let attempts = totals.deliveries.saturating_add(failures(&totals));
+            sum.unlisted = sum.unlisted.saturating_add(attempts);
+            continue;
+        }
+        let into = sum.providers.entry(name).or_default();
+        into.deliveries = into.deliveries.saturating_add(totals.deliveries);
+        for (kind, n) in totals.errors {
+            let errors = into.errors.entry(kind).or_default();
+            *errors = errors.saturating_add(n);
+        }
+        into.trimmed = into.trimmed.saturating_add(totals.trimmed);
+        into.bytes = into.bytes.saturating_add(totals.bytes);
+    }
+}
+
+/// Recorded provider calls that failed, whatever the error kind.
+fn failures(totals: &crate::plugins::ProviderTotals) -> u64 {
+    totals
+        .errors
+        .values()
+        .fold(0, |n, errors| n.saturating_add(*errors))
+}
+
+fn plural(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// One provider's figures: its recorded attempts are its deliveries plus its
+/// failures, which count only under their error kind.
+fn attempts_text(delivered: u64, failed: u64, trimmed: u64, bytes: u64) -> String {
+    format!(
+        "{} = {delivered} delivered + {failed} failed · {trimmed} trimmed · {}",
+        plural(delivered.saturating_add(failed), "attempt", "attempts"),
+        plural(bytes, "byte", "bytes")
+    )
+}
+
+/// The text of the `context` analytics: the sum over listed providers, then
+/// one line per provider with its failures by error kind.
+pub(crate) fn deliveries_text(sum: &crate::plugins::Deliveries) -> String {
+    if sum.providers.is_empty() && sum.unlisted == 0 && sum.omitted == 0 {
+        return "Context providers: no calls recorded".into();
+    }
+    let (mut delivered, mut failed, mut trimmed, mut bytes) = (0u64, 0u64, 0u64, 0u64);
+    let mut lines = String::new();
+    for (name, totals) in &sum.providers {
+        let failures = failures(totals);
+        let kinds: Vec<String> = totals
+            .errors
+            .iter()
+            .map(|(kind, n)| format!("{kind} {n}"))
+            .collect();
+        lines.push_str(&format!(
+            "\n  {name}: {}{}",
+            attempts_text(totals.deliveries, failures, totals.trimmed, totals.bytes),
+            if kinds.is_empty() {
+                String::new()
+            } else {
+                format!(" · failed: {}", kinds.join(", "))
+            }
+        ));
+        delivered = delivered.saturating_add(totals.deliveries);
+        failed = failed.saturating_add(failures);
+        trimmed = trimmed.saturating_add(totals.trimmed);
+        bytes = bytes.saturating_add(totals.bytes);
+    }
+    if sum.unlisted > 0 {
+        lines.push_str(&format!(
+            "\n  {} by further providers, not listed by name",
+            plural(sum.unlisted, "attempt", "attempts")
+        ));
+    }
+    let mut text = format!(
+        "Context providers: {}",
+        attempts_text(delivered, failed, trimmed, bytes)
+    );
+    if sum.omitted > 0 {
+        text.push_str(&format!(
+            " · {} left out of events",
+            plural(sum.omitted, "older delivery", "older deliveries")
+        ));
+    }
+    text.push_str(&lines);
+    text
 }
 
 pub fn worktrees(repo: &Repo, json: bool) -> Result<()> {
@@ -804,4 +911,118 @@ pub fn show(dir: &Path, session: Option<String>, query: Query, json: bool) -> Re
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::{Deliveries, ErrorKind, ProviderTotals};
+
+    fn totals(
+        deliveries: u64,
+        errors: &[(ErrorKind, u64)],
+        trimmed: u64,
+        bytes: u64,
+    ) -> ProviderTotals {
+        ProviderTotals {
+            deliveries,
+            errors: errors.iter().copied().collect(),
+            trimmed,
+            bytes,
+        }
+    }
+
+    fn session(
+        providers: Vec<(String, ProviderTotals)>,
+        unlisted: u64,
+        omitted: u64,
+    ) -> Deliveries {
+        Deliveries {
+            providers: providers.into_iter().collect(),
+            unlisted,
+            omitted,
+        }
+    }
+
+    #[test]
+    fn deliveries_add_up_over_sessions_and_saturate() {
+        let mut sum = Deliveries::default();
+        let first = totals(2, &[(ErrorKind::Exit, 1)], 1, 30);
+        add_deliveries(&mut sum, session(vec![("notes".into(), first)], 1, 2));
+        let second = totals(
+            u64::MAX,
+            &[(ErrorKind::Exit, 2), (ErrorKind::Timeout, 1)],
+            0,
+            5,
+        );
+        add_deliveries(
+            &mut sum,
+            session(vec![("notes".into(), second)], u64::MAX, 3),
+        );
+        assert_eq!(
+            sum,
+            session(
+                vec![(
+                    "notes".into(),
+                    totals(
+                        u64::MAX,
+                        &[(ErrorKind::Timeout, 1), (ErrorKind::Exit, 3)],
+                        1,
+                        35
+                    )
+                )],
+                u64::MAX,
+                5
+            )
+        );
+    }
+
+    #[test]
+    fn a_sum_over_sessions_lists_as_many_names_as_one_session() {
+        let names = |range: std::ops::Range<usize>| {
+            range
+                .map(|n| (format!("p{n:03}"), totals(1, &[], 0, 1)))
+                .collect::<Vec<_>>()
+        };
+        let mut sum = Deliveries::default();
+        add_deliveries(&mut sum, session(names(0..200), 0, 0));
+        // Names already listed still add up once the sum is full; the
+        // attempts of new names, delivered or failed, count as unlisted.
+        let mut later = names(100..300);
+        later.push(("zz".into(), totals(2, &[(ErrorKind::Exit, 1)], 1, 9)));
+        add_deliveries(&mut sum, session(later, 4, 0));
+        assert_eq!(sum.providers.len(), PROVIDER_NAMES);
+        assert_eq!(sum.providers["p150"].deliveries, 2);
+        assert_eq!(sum.providers["p255"].deliveries, 1);
+        assert!(!sum.providers.contains_key("p256"));
+        assert_eq!(sum.unlisted, 44 + 3 + 4);
+    }
+
+    #[test]
+    fn the_text_splits_attempts_into_deliveries_and_failures() {
+        assert_eq!(
+            deliveries_text(&Deliveries::default()),
+            "Context providers: no calls recorded"
+        );
+        let sum = session(
+            vec![
+                (
+                    "broken".into(),
+                    totals(0, &[(ErrorKind::Timeout, 1), (ErrorKind::Exit, 2)], 0, 0),
+                ),
+                ("notes".into(), totals(1, &[], 1, 1)),
+            ],
+            7,
+            1,
+        );
+        assert_eq!(
+            deliveries_text(&sum),
+            "Context providers: 4 attempts = 1 delivered + 3 failed · 1 trimmed · 1 byte \
+             · 1 older delivery left out of events\
+             \n  broken: 3 attempts = 0 delivered + 3 failed · 0 trimmed · 0 bytes \
+             · failed: timeout 1, exit 2\
+             \n  notes: 1 attempt = 1 delivered + 0 failed · 1 trimmed · 1 byte\
+             \n  7 attempts by further providers, not listed by name"
+        );
+    }
 }

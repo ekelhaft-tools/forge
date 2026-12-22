@@ -1,7 +1,14 @@
 //! Advisory weight limits for Markdown sessions. A plan read by every agent
 //! should stay small; exceeding the budget yields validation warnings that
 //! approval must acknowledge, never errors. `PLAN_LIMIT` stays the hard cap.
-use crate::git::{Blobs, PLAN_LIMIT};
+//!
+//! `plugin_bytes` is the exception: provider notes exist only when a packet
+//! is built, so validation cannot weigh them. It caps the notes of each
+//! execute and handoff packet instead.
+use crate::{
+    git::{Blobs, PLAN_LIMIT, Repo},
+    plugins::PacketBudget,
+};
 use serde::Deserialize;
 
 /// Committed per repository; plan tasks cannot own it (reserved `.forge/`).
@@ -15,6 +22,8 @@ pub(super) struct Budget {
     checks_bytes: usize,
     tasks: usize,
     checks: usize,
+    /// Provider notes per packet, applied when the packet is built.
+    plugin_bytes: usize,
 }
 
 impl Default for Budget {
@@ -24,7 +33,22 @@ impl Default for Budget {
             checks_bytes: 32 * 1024,
             tasks: 15,
             checks: 20,
+            plugin_bytes: 16 * 1024,
         }
+    }
+}
+
+/// This module is private to `workflow`, so the packet builders in
+/// `operations` read `plugin_bytes` through the plugin type.
+impl PacketBudget {
+    /// `plugin_bytes` committed at `rev`. Like validation, an unreadable or
+    /// invalid budget falls back to the defaults; it never fails a command.
+    pub(crate) fn at(repo: &Repo, rev: &str) -> Self {
+        let budget = match Blobs::open(&repo.root) {
+            Ok(mut blobs) => Budget::load(&mut blobs, rev).0,
+            Err(_) => Budget::default(),
+        };
+        Self(budget.plugin_bytes)
     }
 }
 
@@ -107,6 +131,17 @@ mod tests {
         // An unparseable checks.md is no budget excess; validation reports it.
         assert!(Checks::executable("```bash\n").is_err());
         assert!(exceeded("```bash\n").is_empty());
+    }
+
+    #[test]
+    fn plugin_bytes_defaults_and_never_affects_validation() {
+        assert_eq!(Budget::default().plugin_bytes, 16384);
+        let budget: Budget = toml::from_str("plugin_bytes = 0").unwrap();
+        assert_eq!(budget.plugin_bytes, 0);
+        let budget: Budget = toml::from_str("plugin_bytes = 1").unwrap();
+        assert_eq!(budget.plan_bytes, Budget::default().plan_bytes);
+        assert!(budget.exceeded(&"x".repeat(1024), 1, None, None).is_empty());
+        assert!(toml::from_str::<Budget>("plugin_bytes = -1").is_err());
     }
 
     #[test]

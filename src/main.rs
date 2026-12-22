@@ -15,6 +15,7 @@ mod migrate;
 mod model;
 mod operations;
 mod placement;
+mod plugins;
 mod review;
 mod session;
 mod update;
@@ -22,7 +23,7 @@ mod usage;
 mod workflow;
 
 use clap::{Parser, Subcommand};
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -321,6 +322,20 @@ enum Command {
     Complete { session: String, task: String },
     /// Close a finished session, retaining branches and checkouts.
     Archive { session: String },
+    /// Show plugin commands on PATH and the context providers registered in
+    /// ~/.forge/plugins.toml. Read-only, except that --check records status.
+    #[command(args_conflicts_with_subcommands = true)]
+    Plugins {
+        /// Call each provider in scope with a check request.
+        #[arg(long)]
+        check: bool,
+        #[command(subcommand)]
+        action: Option<plugins::Action>,
+    },
+    /// `forge NAME ARGS…` runs `forge-NAME` from PATH when no built-in
+    /// command is named NAME.
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 #[derive(clap::Args)]
@@ -336,6 +351,7 @@ fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     let dir = &cli.directory;
     let mut failed = false;
+    let mut code = None;
     let result = match cli.command {
         Command::Artifact { action } => workflow::artifacts::run(dir, action, cli.json),
         Command::Checks(opts) => {
@@ -410,6 +426,12 @@ fn main() -> std::process::ExitCode {
             into,
         } => context::overlaps(dir, session, task, into, cli.json),
         Command::Constitution => constitution::show(dir, cli.json),
+        Command::Plugins { check, action } => {
+            plugins::run(dir, check, action, cli.json).map(|ok| failed = !ok)
+        }
+        Command::External(args) => {
+            plugins::external(dir, &args, cli.json).map(|exit| code = Some(exit))
+        }
         Command::Inbox { repos, only } => inbox::run(dir, &repos, only, cli.json),
         Command::Worktrees => {
             git::Repo::open(dir).and_then(|repo| context::worktrees(&repo, cli.json))
@@ -439,7 +461,7 @@ fn main() -> std::process::ExitCode {
     };
     match result {
         Ok(()) if failed => std::process::ExitCode::FAILURE,
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(()) => code.unwrap_or(std::process::ExitCode::SUCCESS),
         Err(message) => {
             if cli.json {
                 println!("{}", serde_json::json!({"error":message}));

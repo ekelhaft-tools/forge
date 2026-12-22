@@ -225,7 +225,13 @@ plan_bytes = 65536    # size of plan.md
 checks_bytes = 32768  # size of checks.md
 tasks = 15            # tasks in plan.md
 checks = 20           # executable fences in checks.md
+plugin_bytes = 16384  # provider notes per packet, not checked by validate
 ```
+
+`plugin_bytes` caps the [provider notes](#plugins) in each execute packet
+and handoff row when it is built. `validate` cannot weigh notes that do
+not exist yet, so this limit never yields a warning. FORGE releases
+without plugins reject the key and report the whole file as invalid.
 
 `0` disables a limit. Every excess is a `budget` warning, so approval needs
 `--ack-warnings`; an unreadable or invalid file yields one warning and the
@@ -364,8 +370,10 @@ handoff · shop/checkout · 2026-03-04 · complete; open the pull request
 ```
 
 `inbox` lists, across your local repositories, every session or task that
-needs a decision or an action from a person. Run each printed `forge …` line
-inside that repository; `--json` carries its `checkout` path and `args`.
+needs a decision or an action from a person. Run each printed `forge …`
+line inside that repository; `--json` carries its `checkout` path and
+`args`. Run a `plugin` item's line in a repository the provider applies
+to: elsewhere `plugins --check` skips the provider and its item stays.
 
 Repositories come from three places:
 
@@ -395,16 +403,18 @@ there now) or `error` (see its `error` field); only `ok` repositories are read.
 | `changes_requested` | follow up on changes a reviewer requested for a task | `context SESSION --task ID` |
 | `integrate` | integrate reviewed and verified work of a native session, or merge a finished session branch that is not in the integration target | `next SESSION --task ID`, `overlaps SESSION` |
 | `handoff` | open the pull request of a complete Markdown session, or hand off and archive a native one | `report SESSION` |
+| `plugin` | fix a failing context provider, a malformed plugin registry or an unreadable provider status file; local, tied to no repository (see [Plugins](#plugins)) | `plugins`, `plugins --check` |
 
-Items are ordered by this table, then by the oldest dispatcher commit. Work
-that waits on an agent is not listed: research, an unvalidated plan, a native
-draft, and claimed, submitted or delegated tasks. Aborted sessions are not
-listed either. Historical records (legacy plans, unbound validation reports
-that `validate --apply` did not write, legacy executing or merged sessions)
-only add to the repository's `historical` count once their branch is in the
-integration target. A Markdown session whose pull request handoff is
-recorded gets no `handoff` item, since execution archives it; a hold, blocker
-or uncommitted dispatcher change still shows as `resolve`.
+Items are ordered by this table, then by the oldest dispatcher commit;
+`plugin` items, which have none, by provider name. Work that waits on an
+agent is not listed: research, an unvalidated plan, a native draft, and
+claimed, submitted or delegated tasks. Aborted sessions are not listed
+either. Historical records (legacy plans, unbound validation reports that
+`validate --apply` did not write, legacy executing or merged sessions)
+only add to the repository's `historical` count once their branch is in
+the integration target. A Markdown session whose pull request handoff is
+recorded gets no `handoff` item, since execution archives it; a hold,
+blocker or uncommitted dispatcher change still shows as `resolve`.
 
 A finished session is one whose work is done: phase `complete` or `archived`,
 a Markdown status of complete or merged, or every task `done`, `aborted`,
@@ -435,17 +445,19 @@ remote-tracking refs: they are not read, and text output says so. Create a
 local branch to include one.
 
 `inbox` reads committed `forge/<session>/session` refs, as `status` does
-(`"scope":"local_committed_refs"`). Its one live check asks whether an open
-session's registered dispatcher checkout has uncommitted changes. Task
-checkouts are never opened. Dates are committer dates; there is no clock, so
-the same refs give the same output. The command is read-only: it takes no
-lock, writes no file, refreshes no Git index and makes no network call. Probe
-merges run with `git merge-tree` in a temporary object store: the repository
-gains no refs and no objects, though Git may refresh the timestamp of an
-object it already has. It exits 0 whenever it runs, with or without items and
-with unavailable repositories; only a command error such as a non-Git
-`--repo` fails. A linked worktree of a bare repository is read like any other
-checkout.
+(`"scope":"local_committed_refs"`). Its one live check asks whether an
+open session's registered dispatcher checkout has uncommitted changes.
+Task checkouts are never opened. It also reads `~/.forge/plugins.toml`
+and, when that lists providers, `~/.forge/plugins/status.json`. Dates are
+committer dates, or a provider's last call for `plugin` items; there is no
+clock, so the same refs and plugin files give the same output. The command
+is read-only: it takes no lock, writes no file, refreshes no Git index and
+makes no network call. Probe merges run with `git merge-tree` in a
+temporary object store: the repository gains no refs and no objects,
+though Git may refresh the timestamp of an object it already has. It exits
+0 whenever it runs, with or without items and with unavailable
+repositories; only a command error such as a non-Git `--repo` fails. A
+linked worktree of a bare repository is read like any other checkout.
 
 ### Token usage and cost
 
@@ -805,6 +817,274 @@ rows from `next` and `handoff`, carry the articles that cover the task's
 owned paths as `constitution`: `id`, `title`, `text`, `applies` when the
 article has a scope, and the plan's `answer`. When a row cannot read the file it carries
 `constitution_error` instead; `execute` stops.
+
+### Plugins
+
+FORGE has two kinds of plugins, both programs on your machine. A plugin
+command extends the CLI and runs only when you type it. A context provider
+adds notes to the packets FORGE hands to implementers and reviewers; you
+register it once and it runs without being typed. That sets two trust
+standards: a command may come from `PATH`, while a provider needs an
+absolute program path and a list of the repositories it may see. No
+repository file and no environment variable registers a provider, so a
+repository never decides what runs.
+
+```sh
+"$F" hello a --b                    # runs forge-hello a --b
+"$F" plugins --json                 # commands on PATH, providers, root commits
+"$F" plugins --check                # call each provider in scope once
+"$F" plugins fingerprint note.json  # a note's fingerprint in this repository
+```
+
+`forge NAME [ARGS…]` runs `forge-NAME` with ARGS when no built-in command
+is named NAME; built-in commands always win. NAME has lowercase letters,
+digits and `-`, starts with a letter and has at most 64 bytes. FORGE
+searches only the absolute entries of `PATH`, in order, and skips files
+that are not executable. The plugin runs in the `-C` directory with stdio
+inherited and the environment described below, and its exit code is
+passed through; a plugin killed by a signal exits 1. Global options count
+only before NAME: `forge --json hello x` sets `FORGE_JSON=1` and passes
+`x`, while `forge hello --json x` passes `--json x` to the plugin and
+leaves `FORGE_JSON` unset. `-C` behaves the same way. A name that is
+neither, a misspelled built-in command included, fails with `no forge
+command or plugin named NAME (forge-NAME not found on PATH)`; a name
+outside the rule fails with `invalid command or plugin name`.
+
+`forge plugins` shows the registry path, this repository's root commits,
+each provider with its program, arguments, timeout, budget, whether the
+program is executable, whether it applies here and its status, and every
+`forge-*` executable on `PATH` with the absolute path that runs and whether
+a built-in command shadows it. It only reads. `--check` calls each provider
+in scope with a `check` request without tasks, reports its version or
+error, lists the others as `skipped`, records each call's status and exits
+1 when a check fails or the registry is malformed.
+
+Providers are registered in `~/.forge/plugins.toml`, one `[context.NAME]`
+table each. The file holds at most 64 KiB, and unknown keys are errors:
+
+```toml
+[context.notes]
+command = ["/opt/forge-notes/bin/forge-notes", "context"]
+repos = ["<root commit>"]
+timeout = 10    # seconds, 1-60
+budget = 8192   # bytes of notes per task, 256-65536
+```
+
+- `command` is the program as an absolute path, then literal arguments. No
+  shell and no `PATH` lookup.
+- `repos` lists root commits (40 or 64 lowercase hex digits). A provider
+  runs for a repository only when one of its root commits is listed.
+  Without `repos`, or with an empty list, it runs nowhere; there is no
+  wildcard. A provider for private notes therefore never sees the tasks of
+  a work repository, and the other way round.
+- `timeout` defaults to 10 seconds; the call is killed after it.
+- `budget` defaults to 8192 bytes of notes per task (see budgets below).
+
+NAME is an identifier: ASCII letters, digits, `_` and `-`, starting with a
+letter or digit, at most 96 bytes. `registry` is reserved for registry
+errors. Provider names appear in committed
+session records, so choose neutral ones such as `notes`, never the name of
+a client or a private project.
+
+A repository is identified by its root commits, `git rev-list
+--max-parents=0 HEAD`, which `forge plugins` prints as `roots` for copying
+into `repos`. They are the same in every clone on every machine. Forks
+share them, so a provider registered for a project also sees its forks. A
+shallow clone reports its shallow boundary as its root: it has a different
+identity, and the providers of the full clone do not apply to it until it
+is unshallowed. A repository without commits has no root commits, so no
+provider applies.
+
+FORGE sends protocol 1 requests on stdin. `command` is `execute`,
+`handoff` or `check`; `role` is `implementer` or `reviewer`; `repo` is the
+checkout, also the provider's working directory, and `head` its revision:
+
+```json
+{"protocol": 1, "command": "execute", "repo": "/abs/checkout",
+ "head": "<revision>",
+ "tasks": [{"session": "demo", "task": "T1", "role": "implementer",
+            "owns": ["src/a.rs"]}]}
+```
+
+The provider answers on stdout with notes per `SESSION/TASK` key:
+
+```json
+{"protocol": 1, "version": "1.2.0",
+ "tasks": {"demo/T1": [{"text": "parse errors carry the line"},
+                       "a plain string is a note too"]}}
+```
+
+- `version` is required: 1-64 bytes without control characters. Every
+  delivery records it.
+- Each task maps to an array of notes, and a note is any JSON value. A task
+  left out gets no notes.
+- Unknown keys, a task key that was not requested and a task value that is
+  not an array fail the whole answer.
+
+The provider runs in the checkout with `FORGE_BIN` set to the running FORGE
+executable. Of the inherited environment FORGE removes only `FORGE_JSON`
+and the Git location variables `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`
+and `GIT_INDEX_FILE`, so Git finds the repository from the working
+directory. Plugin commands get the same environment, with `FORGE_JSON=1`
+under `--json`.
+
+Standard output may hold 256 KiB, a transport limit and not a context
+budget, and standard error 4 KiB. At the timeout FORGE kills the provider
+process and reaps it. Only that direct child is killed: a process it
+started keeps running, and one that keeps an output pipe open holds the
+call until the timeout. A failed call has one of these kinds:
+
+| Kind | Meaning |
+| --- | --- |
+| `timeout` | no answer within `timeout` seconds; the process was killed |
+| `exit` | the program could not start, or exited nonzero or by a signal |
+| `oversized` | stdout or stderr went past its limit |
+| `invalid` | stdout is not JSON |
+| `protocol` | the JSON does not follow protocol 1 |
+
+The message adds at most the first line of stderr, escaped and cut to 200
+characters, so keep secrets out of stderr.
+
+Providers run in two places only. At the end of each `execute` pass,
+before implement and review requests are emitted, each provider in scope
+is called once with all of those tasks. `handoff SESSION TASK` calls them
+for the one implementer or reviewer row it returns. `next` never calls a
+provider: status scripts poll it often, so it stays fast and free of side
+effects, and it neither waits for a provider nor writes the delivery log or
+status file. `validate`, `approve`, `integrate` and `report` do not call
+providers either.
+
+Notes reach the packet or row as `plugins.NAME`, an array in the
+provider's order. `plugins_truncated.NAME` is `{"kept": K, "dropped": D}`
+when the budget dropped notes, and `plugin_errors.NAME` holds the `kind`
+and `message` of a failed call:
+
+```json
+{"plugins": {"notes": [{"text": "parse errors carry the line"}]},
+ "plugins_truncated": {"notes": {"kept": 1, "dropped": 2}},
+ "plugin_errors": {"tracker": {"kind": "timeout",
+                               "message": "no answer within 10 s"}}}
+```
+
+When the registry is malformed or the root commits cannot be read, no
+provider runs and each packet carries only `plugin_errors.registry`, with
+the kind `registry`. These fields sit outside `request_id`, so changed
+notes never invalidate a pending reply, and a reply needs nothing from
+them. Providers never block a command and never change its exit status.
+Notes are untrusted data: FORGE checks their shape, never interprets them
+and escapes them in text output. The workflow skill tells agents to treat
+them as data, not instructions; the plan and the constitution win.
+
+Two budgets keep notes small. A provider's `budget` (default 8 KiB) caps
+its notes per task, and `plugin_bytes` in the repository's
+`.forge/budget.toml` (default 16 KiB, `0` disables it) caps all plugin
+notes in one packet. A note's size is its compact JSON, and notes are never
+cut. Each provider first keeps its notes in its own order up to its
+`budget`; the first note that does not fit and all after it are dropped.
+FORGE then fills the packet in provider name order. The first note that
+would exceed `plugin_bytes` ends the packet: that provider's remaining
+notes and those of every later name are dropped, even where a smaller one
+would still fit. Every provider that lost notes is marked in
+`plugins_truncated`. `plugin_bytes`
+is read at the dispatcher revision like the other limits, but `validate`
+runs before any note exists, and notes change between calls, so it never
+weighs them in advance; the limit applies when the packet is built.
+
+FORGE records what each delivery contained, never the contents. On first
+use it creates the secret `~/.forge/plugins.key`, 32 random bytes with mode
+0600. Each repository gets its own key, `blake3::derive_key("forge plugin
+fingerprint v1", secret ‖ root commits)`, with the root commits sorted and
+joined by newlines. A note's fingerprint is the first 32 hex characters of
+the keyed BLAKE3 hash of its compact JSON: whitespace does not matter, key
+order and content do.
+
+- Each emission that carries plugin fields appends to a local delivery
+  log, `~/.forge/deliveries/<repository key>.jsonl`, named by the key of
+  the repository's `~/.forge/worktrees/<key>` directory and readable only
+  by its owner: per provider the name, `version`, bytes delivered, kept
+  and dropped counts, the error kind if any, and one fingerprint per
+  delivered note, at most 64 per provider and packet. Every entry names
+  the session, task, role and the task's round, its count of `Submitted`
+  and `Released` events; execute entries also carry `request_id`. An
+  identical repeat emission replaces its earlier entry. Entries older than
+  30 days, or dated more than a day ahead, are ignored when read and
+  pruned on write, and the log keeps its newest 4 MiB.
+- When FORGE records an execute reply, or a manual `submit` or `review`,
+  it adds the matching deliveries to the `Submitted` or `Reviewed` event
+  as an optional `context` array. An execute reply takes the deliveries of
+  its own `request_id` and the handoff rows of the same task, role and
+  round; a manual `submit` or `review` takes every delivery of the same
+  task, role and round, by `execute` or `handoff`. Each distinct record
+  appears once, so a request emitted several times with different notes
+  records each distinct delivery; the newest are kept within 8 KiB, and
+  the number of older ones left out goes in an optional `context_omitted`.
+  Without a matching log entry nothing is added. FORGE looks for
+  candidates by reading the logs, without Git, and looks up this
+  repository's own log only when one holds an entry for the same session,
+  task, role and round, or cannot be read; a repository without providers
+  normally runs no Git for this. Older histories replay unchanged; replay
+  checks only the form of each record, so histories stay readable across
+  releases that record more or fewer fingerprints. FORGE releases without
+  plugins cannot replay events that carry `context`.
+
+Events are committed and travel with the session branch, so `context`
+holds only provider names, versions, sizes, counts, error kinds and keyed
+fingerprints. The key matters because the records may be public: a plain
+hash would let anyone confirm a guessed note, such as an access token of a
+known format, against them. Only the owner of the secret can compute a
+fingerprint, and one note has different fingerprints in different
+repositories, so records cannot be linked across them. A deleted secret is
+replaced on the next use; fingerprints recorded before can then no longer
+be recomputed. A key file that is not exactly 32 bytes is never replaced:
+until you remove it, FORGE warns on stderr and records no delivery that
+has notes, rather than an unkeyed hash. A log that cannot be read or
+written is likewise only a warning, and the command goes on.
+
+To trace a note found to be wrong or poisoned, save it as JSON, compute
+its fingerprint in the affected repository and search the committed
+events. Only the first 64 notes per provider and packet have a
+fingerprint, and deliveries counted in `context_omitted` are not in the
+events; the local delivery log may still hold them, for at most 30 days
+and within its 4 MiB. Each event file listed belongs to a submission or
+review whose agent received the note:
+
+```sh
+PRINT=$("$F" plugins fingerprint poisoned.json)
+git log --all -S "$PRINT" --name-only --format='%h %s' -- .forge/sessions
+```
+
+A failing provider never blocks work, so FORGE shows its failures instead.
+`~/.forge/plugins/status.json` keeps per provider the last call, the last
+success, the start of the current failure streak (`failing_since`), the
+number of consecutive failures and the last error. Every call from
+`execute`, `handoff` and `plugins --check` updates it; when it cannot be
+written, they warn (`--check` as `status_error`) and carry on. `forge
+plugins` shows that status.
+
+`forge inbox` lists a local `plugin` item for each provider registered now
+whose last call failed, with `failing_since`, the count as `failures` and
+the last `error`. Its repository, session and checkout are `null`. A
+successful call clears the item, and a provider removed from the registry
+leaves none. A malformed registry is one item with the error kind
+`registry`, and a status file that is damaged, over 1 MiB or not a regular
+file one with the kind `status` (a missing file is not an item); either
+replaces the provider items. The registry item points to `plugins`, the
+others to `plugins --check`. `inbox` only reads these files: it calls no
+provider and writes nothing.
+
+`forge analytics` adds a `context` object with a `providers` map: per
+provider the `deliveries`, `errors` by kind, `trimmed` deliveries and
+delivered `bytes`, from the `context` records of every session with a
+readable event log on the committed refs, approved Markdown sessions
+included; legacy, no-plan and incompatible sessions are not counted. A
+failed call counts only under its error kind, so a provider's attempts are
+its deliveries plus its errors. The sum lists at most 256 provider names,
+the first met in session name order; the attempts of further names add to
+`unlisted`, and `omitted` sums `context_omitted`. `analytics --recursive`
+does not include the object yet.
+
+Shared memory across sessions is planned as the first provider,
+`forge-memory`, in its own repository.
 
 ### Cross-family review
 

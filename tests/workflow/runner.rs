@@ -8,6 +8,9 @@ mod checks;
 mod constitution;
 #[path = "markdown.rs"]
 mod markdown;
+#[cfg(unix)]
+#[path = "plugins.rs"]
+mod plugins;
 #[path = "review.rs"]
 mod review;
 #[path = "usage.rs"]

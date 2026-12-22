@@ -33,6 +33,8 @@ enum Kind {
     ChangesRequested,
     Integrate,
     Handoff,
+    /// Local, tied to no repository: see [`plugin_items`].
+    Plugin,
 }
 
 impl Kind {
@@ -47,6 +49,7 @@ impl Kind {
             Kind::ChangesRequested => "changes_requested",
             Kind::Integrate => "integrate",
             Kind::Handoff => "handoff",
+            Kind::Plugin => "plugin",
         }
     }
 }
@@ -609,9 +612,13 @@ pub fn run(dir: &Path, repos: &[PathBuf], only: bool, json: bool) -> Result<()> 
         }
     }
     sort(&mut items);
+    let local = plugin_items();
     let mut kinds = BTreeMap::new();
     for item in &items {
         *kinds.entry(item.kind.name()).or_insert(0usize) += 1;
+    }
+    if !local.is_empty() {
+        kinds.insert(Kind::Plugin.name(), local.len());
     }
     let mut text = String::new();
     for item in &items {
@@ -633,11 +640,16 @@ pub fn run(dir: &Path, repos: &[PathBuf], only: bool, json: bool) -> Result<()> 
             item.args.join(" ")
         ));
     }
+    // Local items come last, as their kind does.
+    for (_, lines) in &local {
+        text.push_str(lines);
+    }
+    let total = items.len() + local.len();
     let available = targets.iter().filter(|t| t.state == "ok").count();
-    if items.is_empty() {
+    if total == 0 {
         text.push_str("Nothing waits on you");
     } else {
-        text.push_str(&format!("{} waiting", items.len()));
+        text.push_str(&format!("{total} waiting"));
     }
     text.push_str(&format!(
         " · {}",
@@ -660,14 +672,153 @@ pub fn run(dir: &Path, repos: &[PathBuf], only: bool, json: bool) -> Result<()> 
     if namespace_error.is_some() {
         text.push_str("\nnamespace discovery failed; see --json");
     }
+    let mut listed = json!(items);
+    if let Some(listed) = listed.as_array_mut() {
+        listed.extend(local.into_iter().map(|(item, _)| item));
+    }
     session::emit(
         json,
-        json!({"scope":"local_committed_refs","total":items.len(),"kinds":kinds,
-            "repositories":targets,"items":items,
+        json!({"scope":"local_committed_refs","total":total,"kinds":kinds,
+            "repositories":targets,"items":listed,
             "skipped":{"unmarked":unmarked,"namespace_error":namespace_error}}),
         text,
     );
     Ok(())
+}
+
+/// Where `forge plugins` keeps provider statuses, below the home directory.
+const STATUS_FILE: &str = ".forge/plugins/status.json";
+/// The size `forge plugins` reads at most.
+const STATUS_LIMIT: u64 = 1024 * 1024;
+
+/// Local `plugin` items: a malformed registry, an unreadable status file, or
+/// each provider registered now whose last call failed. They belong to no
+/// repository, session or checkout. Reads the registry and the status file
+/// only: no provider call, no lock, no write. Each item comes with its text.
+fn plugin_items() -> Vec<(serde_json::Value, String)> {
+    use crate::plugins::Registry;
+    // Without a home directory there is no registry, as for execute.
+    let Ok(path) = Registry::path() else {
+        return vec![];
+    };
+    let registry = match Registry::load() {
+        Ok(registry) => registry,
+        Err(e) => {
+            // Name the file from the home directory, never by absolute path.
+            let message = match e.strip_prefix(&format!("{}: ", path.display())) {
+                Some(rest) => format!("~/.forge/plugins.toml: {rest}"),
+                None => e,
+            };
+            let details = json!({"provider":null,"error":{"kind":"registry","message":message}});
+            let reason = format!("malformed: {message}");
+            return vec![plugin_item(
+                "registry",
+                None,
+                &reason,
+                &["plugins"],
+                details,
+            )];
+        }
+    };
+    if registry.providers.is_empty() {
+        return vec![];
+    }
+    let statuses = match crate::install::home().and_then(|home| provider_statuses(&home)) {
+        Ok(statuses) => statuses,
+        Err(message) => {
+            let details = json!({"provider":null,"error":{"kind":"status","message":message}});
+            let reason = format!("cannot show provider failures: {message}");
+            let item = plugin_item(
+                "status file",
+                None,
+                &reason,
+                &["plugins", "--check"],
+                details,
+            );
+            return vec![item];
+        }
+    };
+    registry
+        .providers
+        .iter()
+        .filter_map(|p| Some((p, statuses.get(&p.name).filter(|s| s.failures > 0)?)))
+        .map(|(p, s)| {
+            let reason = format!(
+                "failing since {}, {} {} in a row, last {}",
+                s.failing_since.as_deref().unwrap_or("unknown"),
+                s.failures,
+                if s.failures == 1 {
+                    "failure"
+                } else {
+                    "failures"
+                },
+                s.last_error
+                    .as_ref()
+                    .map_or("error unknown".into(), ToString::to_string)
+            );
+            let details = json!({"provider":p.name,"failing_since":s.failing_since,
+                "failures":s.failures,"error":s.last_error});
+            let subject = format!("provider {}", p.name);
+            let args = ["plugins", "--check"];
+            plugin_item(&subject, s.last_call.as_deref(), &reason, &args, details)
+        })
+        .collect()
+}
+
+/// One local item in the shape of the others, without repository, session,
+/// revision or checkout, plus `details`; and its text, escaped.
+fn plugin_item(
+    subject: &str,
+    updated: Option<&str>,
+    reason: &str,
+    args: &[&str],
+    details: serde_json::Value,
+) -> (serde_json::Value, String) {
+    let reason = short(&integration::printable(reason));
+    let mut item = json!({"kind":Kind::Plugin,"repository":null,"session":null,"revision":null,
+        "updated":updated,"reason":reason,"checkout":null,"args":args});
+    if let (Some(item), serde_json::Value::Object(details)) = (item.as_object_mut(), details) {
+        item.extend(details);
+    }
+    let date = updated
+        .map(|d| format!("{} · ", integration::printable(d.get(..10).unwrap_or(d))))
+        .unwrap_or_default();
+    let text = format!(
+        "{} · {subject} · {date}{reason}\n  forge {}\n",
+        Kind::Plugin.name(),
+        args.join(" ")
+    );
+    (item, text)
+}
+
+/// The provider statuses `forge plugins` keeps. A missing file has none.
+/// Unlike its writers, which start a damaged file afresh, this reports it.
+fn provider_statuses(home: &Path) -> Result<BTreeMap<String, crate::plugins::Status>> {
+    use std::io::Read;
+    #[derive(serde::Deserialize)]
+    struct File {
+        #[serde(default)]
+        providers: BTreeMap<String, crate::plugins::Status>,
+    }
+    let path = home.join(STATUS_FILE);
+    let fail = |e: &dyn std::fmt::Display| format!("~/{STATUS_FILE}: {e}");
+    // Check the kind before opening: a FIFO would block the open.
+    match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(fail(&e)),
+        Ok(meta) if !meta.is_file() => return Err(fail(&"not a regular file")),
+        Ok(_) => {}
+    }
+    let mut raw = String::new();
+    std::fs::File::open(&path)
+        .and_then(|file| file.take(STATUS_LIMIT + 1).read_to_string(&mut raw))
+        .map_err(|e| fail(&e))?;
+    if raw.len() as u64 > STATUS_LIMIT {
+        return Err(fail(&"larger than 1024 KiB"));
+    }
+    serde_json::from_str::<File>(&raw)
+        .map(|file| file.providers)
+        .map_err(|e| fail(&e))
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use super::{
 use crate::{
     events::{Action, State},
     graph,
+    plugins::{self, Wanted},
 };
 
 /// Never stage the checkout as a whole. A failed operation leaves its changes
@@ -140,6 +141,20 @@ pub(super) fn answer(
         return Err("task moved; refresh request".into());
     }
     let revision = req.revision.clone();
+    // What providers delivered for this request, and by handoff in this
+    // round, never fails the reply.
+    let delivered = |role| {
+        plugins::context(
+            || view.placement.as_ref().map_err(Clone::clone),
+            &Wanted {
+                session: id,
+                task: &task,
+                role,
+                round: state.round(&task),
+                request_id: Some(&req.request_id),
+            },
+        )
+    };
     let action = match (req.request, answer) {
         ("implement", Answer::Implemented { family: reported }) => {
             // Refuse before committing, so a rejected reply leaves the request open.
@@ -168,6 +183,7 @@ pub(super) fn answer(
             }
             checkout.clean()?;
             let (revision, _) = session::submission(repo, state, &task)?;
+            let context = delivered("implementer");
             Action::Submitted {
                 task,
                 by: by.into(),
@@ -175,6 +191,8 @@ pub(super) fn answer(
                 model,
                 usage,
                 family,
+                context: context.records,
+                context_omitted: context.omitted,
             }
         }
         ("implement", Answer::Split { child, tasks }) => {
@@ -197,6 +215,7 @@ pub(super) fn answer(
         ) => {
             view.task_health(spec)?;
             let families = session::families(repo, state, head)?;
+            let context = delivered("reviewer");
             Action::Reviewed {
                 family: crate::events::resolve_family(&families, &by, reported.as_deref())?,
                 task,
@@ -206,6 +225,8 @@ pub(super) fn answer(
                 note,
                 model,
                 usage,
+                context: context.records,
+                context_omitted: context.omitted,
             }
         }
         ("verify", Answer::Verified { outcome, receipt }) => {

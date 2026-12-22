@@ -1,6 +1,7 @@
 use crate::{
     Result, git,
     model::{self, Plan},
+    plugins::{Deliveries, Record},
     usage::{Ledger, Observed, Usage, Verdict, Work},
 };
 use clap::ValueEnum;
@@ -98,6 +99,13 @@ pub enum Action {
         /// Resolved model family of the implementer, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         family: Option<String>,
+        /// What context providers delivered for this work: sizes, counts,
+        /// error kinds and keyed fingerprints, never the notes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<Vec<Record>>,
+        /// Older distinct deliveries left out to keep the event small.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_omitted: Option<usize>,
     },
     Reviewed {
         task: String,
@@ -111,6 +119,10 @@ pub enum Action {
         usage: Option<Usage>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         family: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<Vec<Record>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_omitted: Option<usize>,
     },
     Verified {
         task: String,
@@ -385,6 +397,12 @@ pub struct State {
     pub metrics: Metrics,
     /// Work events with their reported usage, for analytics.
     pub usage: Ledger,
+    /// Provider deliveries recorded with submissions and reviews, for
+    /// analytics.
+    pub deliveries: Deliveries,
+    /// Per task, its `Submitted` and `Released` events so far. Unlike
+    /// `Progress` it never resets: it names the rounds of delivered context.
+    rounds: BTreeMap<String, u64>,
     pub workflow: Option<crate::workflow::Contract>,
 }
 
@@ -419,6 +437,8 @@ impl State {
             tasks,
             metrics: Metrics::default(),
             usage: Ledger::default(),
+            deliveries: Deliveries::default(),
+            rounds: BTreeMap::new(),
             workflow: None,
         }
     }
@@ -542,6 +562,12 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    /// The task's round: how many `Submitted` and `Released` events it has
+    /// had. Provider deliveries are logged with the round of their packet.
+    pub fn round(&self, task: &str) -> u64 {
+        self.rounds.get(task).copied().unwrap_or(0)
     }
 
     pub fn encode(&self, action: Action) -> Result<String> {
@@ -704,6 +730,7 @@ impl State {
                 }
                 *p = Progress::default();
                 self.metrics.releases += 1;
+                *self.rounds.entry(task).or_default() += 1;
             }
             Action::Approved { by, digest } => {
                 model::id(&by)?;
@@ -790,9 +817,12 @@ impl State {
                 model: _,
                 usage: _,
                 family,
+                context,
+                context_omitted,
             } => {
                 git::oid(&revision)?;
                 recorded_family(family.as_ref())?;
+                context.iter().flatten().try_for_each(Record::check)?;
                 if self.cross_family() && family.is_none() {
                     return Err("cross-family review requires the implementer's family".into());
                 }
@@ -812,6 +842,8 @@ impl State {
                 progress.family = family;
                 progress.reviewer_family = None;
                 self.metrics.submissions += 1;
+                self.deliveries.add(context.as_deref(), context_omitted);
+                *self.rounds.entry(task).or_default() += 1;
             }
             Action::Reviewed {
                 task,
@@ -822,10 +854,13 @@ impl State {
                 model: _,
                 usage: _,
                 family,
+                context,
+                context_omitted,
             } => {
                 model::id(&by)?;
                 model::text(&note)?;
                 recorded_family(family.as_ref())?;
+                context.iter().flatten().try_for_each(Record::check)?;
                 let rule = self.cross_family();
                 if self.workflow.is_some()
                     && (self.awaiting_wave(&task, false)
@@ -858,6 +893,7 @@ impl State {
                         p.changes = Some(note);
                     }
                 }
+                self.deliveries.add(context.as_deref(), context_omitted);
             }
             Action::Verified {
                 task,
@@ -923,5 +959,247 @@ impl State {
             self.usage.completed(&task);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::ErrorKind;
+
+    const PLAN: &str = r#"version = 1
+title = "Record deliveries"
+[[task]]
+id = "T1"
+title = "Write the page"
+kind = "docs"
+owns = ["one.md"]
+depends = []
+verify = ["docs"]
+"#;
+
+    /// A session with T1 claimed by `alice`, and a way to write events.
+    fn claimed() -> State {
+        let mut state = State::draft("demo", PLAN).unwrap();
+        let digest = state.digest.clone();
+        for action in [
+            Action::Published,
+            Action::Approved {
+                by: "lead".into(),
+                digest,
+            },
+            Action::Claimed {
+                task: "T1".into(),
+                by: "alice".into(),
+                base: "1".repeat(40),
+            },
+        ] {
+            write(&mut state, action).unwrap();
+        }
+        state
+    }
+
+    fn write(state: &mut State, action: Action) -> Result<String> {
+        let raw = state.encode(action)?;
+        let name = format!(
+            "{:08}-{}.json",
+            state.count + 1,
+            blake3::hash(raw.as_bytes()).to_hex()
+        );
+        state.replay(&name, &raw)?;
+        Ok(raw)
+    }
+
+    fn submitted(context: Option<Vec<Record>>, omitted: Option<usize>) -> Action {
+        Action::Submitted {
+            task: "T1".into(),
+            by: "alice".into(),
+            revision: "2".repeat(40),
+            model: None,
+            usage: None,
+            family: None,
+            context,
+            context_omitted: omitted,
+        }
+    }
+
+    fn record(fingerprint: &str) -> Record {
+        Record {
+            provider: "notes".into(),
+            version: Some("2.0.0".into()),
+            bytes: 17,
+            kept: 1,
+            dropped: 0,
+            error: None,
+            fingerprints: vec![fingerprint.into()],
+        }
+    }
+
+    const PRINT: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn events_without_context_keep_their_bytes() {
+        let mut state = claimed();
+        let raw = write(&mut state, submitted(None, None)).unwrap();
+        assert!(!raw.contains("context"), "{raw}");
+        // An event as earlier releases wrote it reads back byte for byte.
+        let event: Event = serde_json::from_str(&raw).unwrap();
+        assert_eq!(format!("{}\n", serde_json::to_string(&event).unwrap()), raw);
+        assert_eq!(state.deliveries, Deliveries::default());
+    }
+
+    #[test]
+    fn replay_collects_recorded_deliveries_for_analytics() {
+        let mut state = claimed();
+        let failed = Record {
+            provider: "broken".into(),
+            version: None,
+            bytes: 0,
+            kept: 0,
+            dropped: 0,
+            error: Some(ErrorKind::Timeout),
+            fingerprints: vec![],
+        };
+        let records = vec![record(PRINT), failed];
+        let raw = write(&mut state, submitted(Some(records.clone()), Some(2))).unwrap();
+        assert!(raw.contains(r#""context":[{"provider":"notes","version":"2.0.0","bytes":17,"kept":1,"dropped":0,"fingerprints":["0123456789abcdef0123456789abcdef"]},{"provider":"broken","bytes":0,"kept":0,"dropped":0,"error":"timeout"}],"context_omitted":2}"#), "{raw}");
+        write(
+            &mut state,
+            Action::Reviewed {
+                task: "T1".into(),
+                by: "bob".into(),
+                revision: "2".repeat(40),
+                decision: Decision::Approve,
+                note: "fine".into(),
+                model: None,
+                usage: None,
+                family: None,
+                context: Some(vec![record(PRINT)]),
+                context_omitted: None,
+            },
+        )
+        .unwrap();
+        let notes = &state.deliveries.providers["notes"];
+        assert_eq!((notes.deliveries, notes.bytes, notes.trimmed), (2, 34, 0));
+        let broken = &state.deliveries.providers["broken"];
+        assert_eq!(broken.errors, BTreeMap::from([(ErrorKind::Timeout, 1)]));
+        assert_eq!(state.deliveries.omitted, 2);
+    }
+
+    #[test]
+    fn crafted_omitted_counts_saturate_on_replay() {
+        let mut state = claimed();
+        for revision in ["2", "3"] {
+            let action = Action::Submitted {
+                task: "T1".into(),
+                by: "alice".into(),
+                revision: revision.repeat(40),
+                model: None,
+                usage: None,
+                family: None,
+                context: Some(vec![record(PRINT)]),
+                context_omitted: Some(usize::MAX),
+            };
+            write(&mut state, action).unwrap();
+        }
+        assert_eq!(state.deliveries.omitted, u64::MAX);
+    }
+
+    #[test]
+    fn replay_checks_context_for_its_form_only() {
+        // What another release might write still replays.
+        for (context, omitted) in [
+            (
+                Some(vec![Record {
+                    kept: 3,
+                    ..record(PRINT)
+                }]),
+                None,
+            ),
+            (Some(vec![]), Some(0)),
+            (None, Some(1)),
+        ] {
+            let mut state = claimed();
+            write(&mut state, submitted(context, omitted)).unwrap();
+        }
+        for context in [
+            record("not a fingerprint"),
+            record(&PRINT.to_uppercase()),
+            Record {
+                kept: 0,
+                ..record(PRINT)
+            },
+            Record {
+                provider: "Bad Name".into(),
+                ..record(PRINT)
+            },
+        ] {
+            let mut state = claimed();
+            assert!(write(&mut state, submitted(Some(vec![context]), None)).is_err());
+            assert_eq!(state.count, 3);
+        }
+        // Unknown fields in a record are rejected when an event is read.
+        let mut state = claimed();
+        let raw = state
+            .encode(submitted(Some(vec![record(PRINT)]), None))
+            .unwrap()
+            .replace(r#""dropped":0,"#, r#""dropped":0,"note":"x","#);
+        let name = format!("00000004-{}.json", blake3::hash(raw.as_bytes()).to_hex());
+        assert!(state.replay(&name, &raw).is_err());
+    }
+
+    #[test]
+    fn rounds_count_submissions_and_releases_and_never_reset() {
+        let mut state = claimed();
+        assert_eq!(state.round("T1"), 0);
+        let release = Action::Released {
+            task: "T1".into(),
+            by: "alice".into(),
+            reason: "handover".into(),
+        };
+        write(&mut state, release).unwrap();
+        // The next owner starts a new round, though the progress is reset.
+        assert_eq!(state.round("T1"), 1);
+        let claim = Action::Claimed {
+            task: "T1".into(),
+            by: "bob".into(),
+            base: "1".repeat(40),
+        };
+        write(&mut state, claim).unwrap();
+        assert_eq!(state.round("T1"), 1);
+        let submit = |revision: &str| Action::Submitted {
+            task: "T1".into(),
+            by: "bob".into(),
+            revision: revision.repeat(40),
+            model: None,
+            usage: None,
+            family: None,
+            context: None,
+            context_omitted: None,
+        };
+        // A, B and A again are three rounds.
+        for (revision, round) in [("a", 2), ("b", 3), ("a", 4)] {
+            write(&mut state, submit(revision)).unwrap();
+            assert_eq!(state.round("T1"), round);
+        }
+        // Reviews do not count. A second review in the same round, which
+        // would list the round's reviewer deliveries again, is refused today.
+        let review = |by: &str| Action::Reviewed {
+            task: "T1".into(),
+            by: by.into(),
+            revision: "a".repeat(40),
+            decision: Decision::Changes,
+            note: "again".into(),
+            model: None,
+            usage: None,
+            family: None,
+            context: None,
+            context_omitted: None,
+        };
+        write(&mut state, review("carol")).unwrap();
+        let error = write(&mut state, review("dave")).unwrap_err();
+        assert!(error.contains("not the active submission"), "{error}");
+        assert_eq!(state.round("T1"), 4);
+        assert_eq!(state.round("T9"), 0);
     }
 }
