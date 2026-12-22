@@ -119,6 +119,9 @@ p.gate::before { content: ""; width: 7px; height: 7px; background: var(--mint); 
 .lanes .dot { fill: var(--mint) }
 .lanes .task { fill: #0a0a0b; stroke: var(--mint); stroke-width: 2 }
 .lanes text { fill: var(--muted); font: 11px var(--mono) }
+.lanes .clash { stroke: #7b8280 }
+.lanes .cross { stroke: var(--ink); stroke-width: 2.5; stroke-linecap: round; fill: none }
+.landing { margin-top: 32px }
 .motion .lanes:not(.seen) .lane { stroke-dashoffset: 420 }
 .motion .lanes .lane { transition: stroke-dashoffset 1.6s cubic-bezier(.6, 0, .2, 1) }
 .motion .lanes .lane + .lane { transition-delay: .25s }
@@ -157,6 +160,8 @@ tr.user-only td:first-child code::after { content: ""; display: inline-block; wi
 .rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 40px; list-style: none; padding: 0; margin: 36px 0 0 }
 .rules li { padding-top: 18px; border-top: 1px solid var(--edge); color: var(--muted); font-size: 15px }
 .rules strong { display: block; margin-bottom: 6px; color: var(--ink); font-size: 16px; font-weight: 600 }
+
+.chapter > .rules + p:not(.num) { margin-top: 40px }
 
 /* Checks */
 .split { display: grid; gap: 0 }

@@ -106,6 +106,13 @@ def check_docs(page, url, output):
         if output and width in (1440, 390):
             page.screenshot(path=output / f"forge-docs-{width}.png", full_page=True)
     page.set_viewport_size({"width": 1440, "height": 900})
+    # The rail lists every chapter in order, under the number the chapter shows.
+    rail = page.locator(".rail ol a").evaluate_all(
+        "links => links.map(a => [a.hash.slice(1), a.querySelector('span').textContent])")
+    chapters = page.locator(".chapter").evaluate_all(
+        "nodes => nodes.map(n => [n.id, n.querySelector('.num').textContent])")
+    assert rail == chapters and [n for _, n in rail] == [f"{i:02}" for i in range(len(rail))], (rail, chapters)
+    assert all(page.locator(f"#{name} .label").first.inner_text().startswith(number) for name, number in rail)
     # Every site-relative link and asset on the guide resolves.
     for path in set(page.locator("[href^='/'], [src^='/']").evaluate_all(
             "nodes => nodes.map(n => (n.getAttribute('href') || n.getAttribute('src')).split('#')[0])")):
