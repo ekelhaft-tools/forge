@@ -59,7 +59,9 @@
         <li><p class="without"><span>Agents edit the same files and overwrite each other.</span></p><p class="with"><strong>Exact ownership.</strong> Each task names its files and runs in its own Git worktree. FORGE rejects a submission that strays outside them.</p></li>
         <li><p class="without"><span>Context gets lost between sessions, models and people.</span></p><p class="with"><strong>A handoff in Git.</strong> Any agent picks up a task from a compact brief: the approved plan, its files, its checks and what is still missing.</p></li>
         <li><p class="without"><span>Nobody can say which version of the plan was approved.</span></p><p class="with"><strong>Pinned approval.</strong> You approve one plan digest on one base commit. If either changes, execution stops.</p></li>
-        <li><p class="without"><span>“Done” means the agent said so.</span></p><p class="with"><strong>Evidence, not claims.</strong> A task counts once its checks ran against the submitted revision and a reviewer who did not write it approved it.</p></li>
+        <li><p class="without"><span>“Done” means the agent said so.</span></p><p class="with"><strong>Evidence, not claims.</strong> A task counts once its checks ran against the submitted revision and a reviewer who did not write it approved it, from another model family if you ask for it.</p></li>
+        <li><p class="without"><span>Every plan has its own idea of your project’s rules.</span></p><p class="with"><strong>A constitution.</strong> You commit your principles once. Every plan answers them before you approve, and every task carries them along.</p></li>
+        <li><p class="without"><span>Lessons from last week have to be pasted into every prompt.</span></p><p class="with"><strong>Plugins for context.</strong> Programs you register add notes to a task, only in the repositories you list and within a budget.</p></li>
         <li><p class="without"><span>A crash or a closed laptop loses the run.</span></p><p class="with"><strong>Resumable by design.</strong> Every decision is a commit. Run the same command again and FORGE continues from Git.</p></li>
         <li><p class="without"><span>One more platform to host, pay for and trust.</span></p><p class="with"><strong>One local binary.</strong> No account, no daemon, no telemetry. It works with the coding agent you already use.</p></li>
       </ul>
@@ -69,60 +71,149 @@
         <div><strong>0</strong><span>Services, accounts or telemetry</span></div>
       </div>
     </section>
-    <section class="wrap section demo" id="workflow" data-reveal>
-      <div>
-        <p class="label">02 &nbsp; / &nbsp; Workflow</p>
-        <h2>Execute an approved plan.</h2>
-        <p>All eight harnesses share eleven entries. Pick up a session with <code>forge-context</code>, edit its Markdown with <code>forge-artifact</code> and work through approved batches with <code>forge-execute</code>.</p>
-        <p>Keep verification beside the instructions in <code>checks.md</code>. Preview the Bash and Python blocks with <code>forge-checks</code>, then run the ones you reviewed against the submitted revision.</p>
-      </div>
-      <div class="terminal">
-        <div class="term-bar"><span>~/project</span><span>Example · excerpt</span></div>
-        <div class="choices" aria-label="Workflow examples">
-          <button aria-pressed="true" aria-controls="execute">Execute</button>
-          <button aria-pressed="false" aria-controls="dispatch">Dispatch</button>
-          <button aria-pressed="false" aria-controls="checks">Checks</button>
-          <button aria-pressed="false" aria-controls="handoff">Handoff</button>
+    <section class="wrap section session" id="workflow" data-reveal>
+      <p class="label">02 &nbsp; / &nbsp; Workflow</p>
+      <h2>One session, from idea to pull request.</h2>
+      <p>The commits, checks and verdicts come from a real FORGE run. The conversation around them is scripted. FORGE waits for you at three points, and so does the demo.</p>
+      <div class="sim" id="sim">
+        <div class="term-bar"><span>~/player</span><span>Demo session</span></div>
+        <div class="sim-body">
+          <ol class="sim-steps">
+            <li data-name="Brainstorm" data-gate="Pick option A">
+              <h3>Brainstorm</h3>
+              <ul class="talk">
+                <li class="you"><b>you</b><div><code>/forge-brainstorm</code> import playlists and cue sheets</div></li>
+                <li class="claude"><b>Claude Code</b><div>Two ways to read M3U and PLS:<br><strong>A</strong> Parse both into one list. Small, no dependency.<br><strong>B</strong> Use a playlist crate. More formats, one more dependency.</div></li>
+                <li class="forge"><b>FORGE</b><div>Recorded <code>brainstorm.md</code> on <code>forge/playlists/session</code>.</div></li>
+              </ul>
+              <p class="sim-why">No code yet. The options stay in Git, including the one you turn down.</p>
+              <p class="sim-gate">You pick a direction.</p>
+            </li>
+            <li data-name="Research">
+              <h3>Research</h3>
+              <ul class="talk">
+                <li class="you"><b>you</b><div>Option A.</div></li>
+                <li class="claude"><b>Claude Code</b><div>I read the code. <code>parse</code> in <code>src/playlist.rs:2</code> returns an empty list today.</div></li>
+                <li class="forge"><b>FORGE</b><div>Recorded <code>research.md</code> with the direction and a code map.</div></li>
+              </ul>
+              <p class="sim-why">The next agent starts from these notes, not from your chat history.</p>
+            </li>
+            <li data-name="Plan">
+              <h3>Plan</h3>
+              <ul class="talk">
+                <li class="claude"><b>Claude Code</b><div>Three tasks in two batches:<br><strong>T1</strong> Parse playlist files · <code>src/playlist.rs</code><br><strong>T2</strong> Read cue sheets · <code>src/cue.rs</code><br><strong>T3</strong> Document both formats · <code>README.md</code></div></li>
+                <li class="claude"><b>Claude Code</b><div>Constitution, C1 “Tests ship with code”: complies.</div></li>
+                <li class="forge"><b>FORGE</b><div>Recorded <code>plan.md</code>.</div></li>
+              </ul>
+              <p class="sim-why">Each task names its files. T1 and T2 share none, so they can run in parallel.</p>
+            </li>
+            <li data-name="Validate">
+              <h3>Validate</h3>
+              <ul class="talk">
+                <li class="forge"><b>FORGE</b><div>Verdict <strong>ok</strong>: 3 tasks, 2 batches, 0 errors, 0 warnings.</div></li>
+                <li class="forge"><b>FORGE</b><div>Pinned the constitution and the review rule: another model family has to approve.</div></li>
+              </ul>
+              <p class="sim-why">FORGE checks scope, order and tests before you spend time on the plan.</p>
+            </li>
+            <li data-name="Approve" data-gate="Approve the plan">
+              <h3>Approve</h3>
+              <ul class="talk">
+                <li class="claude"><b>Claude Code</b><div>The plan is ready for you. Its digest is <code>a52dba54…</code></div></li>
+                <li class="forge"><b>FORGE</b><div>No approval yet. Nothing runs.</div></li>
+              </ul>
+              <p class="sim-why">Your approval pins this exact plan on this exact commit. If either changes, execution stops.</p>
+              <p class="sim-gate">Only you approve.</p>
+            </li>
+            <li data-name="Execute">
+              <h3>Execute</h3>
+              <ul class="talk">
+                <li class="you"><b>you</b><div><code>/forge-execute playlists</code></div></li>
+                <li class="forge"><b>FORGE</b><div>Dispatched T1 and T2, each in its own worktree.</div></li>
+                <li class="claude"><b>Claude Code</b><div>Wrote both parsers at the same time, with their tests.</div></li>
+                <li class="forge"><b>FORGE</b><div>Checked the changed files, committed both and ran <code>cargo test</code> on each revision: passed.</div></li>
+              </ul>
+              <p class="sim-why">Two agents, two checkouts. Neither can touch the other’s files.</p>
+            </li>
+            <li data-name="Review">
+              <h3>Review</h3>
+              <ul class="talk">
+                <li class="codex"><b>Codex</b><div>T2 <strong>approve</strong>. Times and test check out.</div></li>
+                <li class="codex"><b>Codex</b><div>T1 <strong class="changes">changes</strong>. PLS may number entries out of order. Sort by number.</div></li>
+                <li class="claude"><b>Claude Code</b><div>Sorted the entries and extended the test.</div></li>
+                <li class="codex"><b>Codex</b><div>T1 <strong>approve</strong>. Sorted, and the test covers it.</div></li>
+              </ul>
+              <p class="sim-why">The reviewer is another model family than the author. That catches what one model overlooks twice.</p>
+            </li>
+            <li data-name="Integrate">
+              <h3>Integrate</h3>
+              <ul class="talk">
+                <li class="forge"><b>FORGE</b><div>Merged T1 and T2 into the session branch.</div></li>
+                <li class="claude"><b>Claude Code</b><div>T3: wrote the README section on top of both.</div></li>
+                <li class="codex"><b>Codex</b><div>T3 <strong>approve</strong>. Matches both parsers.</div></li>
+              </ul>
+              <p class="sim-why">Only reviewed revisions are merged. Batch two starts from the result of batch one.</p>
+            </li>
+            <li data-name="Hand off" data-gate="Merge the pull request">
+              <h3>Hand off</h3>
+              <ul class="talk">
+                <li class="claude"><b>Claude Code</b><div>Opened pull request 7: 3 files, 46 lines added, 4 removed.</div></li>
+                <li class="forge"><b>FORGE</b><div>Recorded the pull request and archived the session.</div></li>
+              </ul>
+              <p class="sim-why">FORGE never merges into your default branch.</p>
+              <p class="sim-gate">You merge.</p>
+            </li>
+            <li data-name="Merged" data-end>
+              <h3>Merged</h3>
+              <ul class="talk">
+                <li class="you"><b>you</b><div>Merged.</div></li>
+                <li class="forge"><b>FORGE</b><div>The whole story stays in Git: 30 commits, from the first option to the last review.</div></li>
+              </ul>
+              <p class="sim-why">Stop anywhere, close the laptop, switch agents: the next one reads the same history and goes on.</p>
+            </li>
+          </ol>
+          <div class="sim-git">
+            <p><span>13 of 30 commits</span><span class="sim-you">your decision</span></p>
+            <div class="sim-log">
+              <svg class="sim-lanes" viewBox="0 0 74 420" width="74" height="420" aria-hidden="true">
+                <path class="trunk" d="M10 14V406"/>
+                <g data-step="0"><circle cx="10" cy="14" r="4.5"/></g>
+                <g data-step="0"><path d="M10 14C10 32 28 24 28 42"/><circle cx="28" cy="42" r="4.5"/></g>
+                <g data-step="1"><path d="M28 42V70"/><circle cx="28" cy="70" r="4.5"/></g>
+                <g data-step="2"><path d="M28 70V98"/><circle cx="28" cy="98" r="4.5"/></g>
+                <g data-step="3"><path d="M28 98V126"/><circle cx="28" cy="126" r="4.5"/></g>
+                <g data-step="5"><path d="M28 126V154"/><rect x="23" y="149" width="10" height="10" transform="rotate(45 28 154)"/></g>
+                <g data-step="5"><path d="M28 154V182"/><circle cx="28" cy="182" r="4.5"/></g>
+                <g data-step="5"><path d="M28 154C46 154 46 166 46 182V210"/><circle cx="46" cy="210" r="4.5"/></g>
+                <g data-step="5"><path d="M28 154C64 154 64 162 64 184V238"/><circle cx="64" cy="238" r="4.5"/></g>
+                <g data-step="6"><path d="M46 210V266"/><circle cx="46" cy="266" r="4.5"/></g>
+                <g data-step="7"><path d="M28 182V294M46 266C46 284 28 276 28 294"/><circle cx="28" cy="294" r="4.5"/></g>
+                <g data-step="7"><path d="M28 294V322M64 238V296C64 316 46 322 28 322"/><circle cx="28" cy="322" r="4.5"/></g>
+                <g data-step="7"><path d="M28 322V350"/><circle cx="28" cy="350" r="4.5"/></g>
+                <g data-step="8"><path d="M28 350V378"/><circle cx="28" cy="378" r="4.5"/></g>
+                <g data-step="9"><path d="M10 14V406M28 378C28 396 10 388 10 406"/><rect x="5" y="401" width="10" height="10" transform="rotate(45 10 406)"/></g>
+              </svg>
+              <ol>
+                <li data-step="0"><code>1782e9b</code><span>player</span></li>
+                <li data-step="0"><code>2b19395</code><span>docs: brainstorm playlists</span></li>
+                <li data-step="1"><code>5d7b1d2</code><span>docs: research playlists</span></li>
+                <li data-step="2"><code>5b0f11a</code><span>docs: plan playlists</span></li>
+                <li data-step="3"><code>f47345d</code><span>docs: validate playlists</span></li>
+                <li data-step="5"><code>7b1cd61</code><span>chore: approve playlists</span></li>
+                <li data-step="5"><code>5f56604</code><span>chore: dispatch T1, T2</span></li>
+                <li data-step="5"><code>3e3e1fe</code><span>feat: Parse playlist files</span><i>T1</i></li>
+                <li data-step="5"><code>125bf89</code><span>feat: Read cue sheets</span><i>T2</i></li>
+                <li data-step="6"><code>f80e95b</code><span>feat: Parse playlist files</span><i>T1</i></li>
+                <li data-step="7"><code>2644c3c</code><span>chore: integrate reviewed task</span><i>T1</i></li>
+                <li data-step="7"><code>d58a02f</code><span>chore: integrate reviewed task</span><i>T2</i></li>
+                <li data-step="7"><code>26a99c1</code><span>docs: Document both formats</span><i>T3</i></li>
+                <li data-step="8"><code>a34c3b3</code><span>chore: archive session</span></li>
+                <li data-step="9"><code>PR 7</code><span>Merged by you</span></li>
+              </ol>
+            </div>
+          </div>
         </div>
-        <pre id="execute"><b>$</b> forge execute player --recursive --json
-
-{
-  "session": <b>"player"</b>,
-  "status": <b>"preview"</b>,
-  "next": {
-    "action": <b>"dispatch"</b>,
-    "tasks": [<b>"T1"</b>, <b>"T2"</b>]
-  }
-}</pre>
-        <pre id="dispatch" hidden><b>$</b> forge dispatch player --json
-
-{
-  "applied": <b>false</b>,
-  "tasks": [
-    { "task": <b>"T1"</b>, "branch": <b>"forge/player/task/T1"</b> },
-    { "task": <b>"T2"</b>, "branch": <b>"forge/player/task/T2"</b> }
-  ]
-}</pre>
-        <pre id="checks" hidden><b>$</b> forge checks player --task T1 --json
-
-{
-  "applied": <b>false</b>,
-  "blocks": [
-    { "number": 1, "language": <b>"bash"</b>, "selected": true },
-    { "number": 2, "language": <b>"python"</b>, "selected": true },
-    { "number": 3, "language": "text", "selected": false }
-  ]
-}</pre>
-        <pre id="handoff" hidden><b>$</b> forge handoff player T1 --json
-
-{
-  "action": <b>"implement"</b>,
-  "tasks": [{
-    "task": { "owns": [<b>"src/player.rs"</b>] },
-    "missing": [<b>"test"</b>]
-  }]
-}</pre>
       </div>
+      <p class="session-more">You drive a session with entries in your coding agent. All eight agents share the same eleven, from <code>forge-brainstorm</code> to <code>forge-abort</code>. <a href="docs/#entries">See what each one does</a></p>
     </section>
     <section class="wrap section demo" id="analytics" data-reveal>
       <div>

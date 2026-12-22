@@ -35,11 +35,7 @@ def check(browser, url, output):
     page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: null})")
     page.locator("#copy-button").click()
     assert page.locator("#prompt").is_visible()
-    assert "forge execute player" in page.locator("#execute").inner_text()
-    for name in ("dispatch", "checks", "handoff", "execute"):
-        page.locator(f'[aria-controls="{name}"]').click()
-        assert page.locator(f"#{name}").is_visible()
-    assert "forge checks player --task T1" in page.locator("#checks").text_content()
+    check_session(browser, page, url)
     page.locator("summary").click()
     assert page.locator("details pre").is_visible()
     guide = page.request.get(url + "ai-install.txt")
@@ -90,8 +86,46 @@ def check(browser, url, output):
         assert page.locator(f'footer a[href="/{name}"]').is_visible(), name
     check_docs(page, url, output)
     assert not errors, errors
-    print("6 viewports, clipboard + fallback, examples, 3 agent guides, 8 downloads,"
+    print("6 viewports, clipboard + fallback, the demo session, 3 agent guides, 8 downloads,"
           " licences, security.txt, 3 legal pages and the field guide OK")
+
+
+GATES = {"Brainstorm": "Pick option A", "Approve": "Approve the plan", "Hand off": "Merge the pull request"}
+
+
+def check_session(browser, page, url):
+    """The demo session steps through, waits at each human decision and works without script."""
+    step, forward = page.locator(".sim-steps > li:visible"), page.locator(".sim-next")
+    names = page.locator(".sim-steps > li").evaluate_all("nodes => nodes.map(n => n.dataset.name)")
+    page.locator(".sim-rail button").first.click()  # picking a step stops the playback
+    assert page.locator(".sim-play").inner_text() == "Play" and page.locator(".sim-back").is_disabled()
+    for index, name in enumerate(names):
+        assert step.count() == 1 and step.locator("h3").inner_text() == name
+        assert page.locator('.sim-rail [aria-current="step"]').get_attribute("aria-label") == name
+        shown = page.locator(".sim-log li:not(.later)").evaluate_all("nodes => nodes.map(n => Number(n.dataset.step))")
+        assert shown and max(shown) <= index, name
+        last = index == len(names) - 1
+        assert forward.inner_text() == GATES.get(name, "Play again" if last else "Next"), name
+        if not last:
+            forward.click()
+    assert page.locator(".sim-log li.later").count() == 0
+    page.locator(".sim-back").click()
+    assert step.locator("h3").inner_text() == names[-2]
+    # Playback moves on by itself, but never past a decision.
+    page.locator(".sim-rail button").nth(names.index("Validate")).click()
+    page.locator(".sim-play").click()
+    page.locator(".sim-steps .on h3", has_text="Approve").wait_for(timeout=15000)
+    page.wait_for_timeout(6000)
+    assert step.locator("h3").inner_text() == "Approve"
+    with browser.new_context(java_script_enabled=False, viewport={"width": 1440, "height": 900}) as context:
+        plain = context.new_page()
+        plain.goto(url)
+        assert plain.locator(".sim-steps > li:visible").count() == len(names) == 10
+        assert plain.locator(".sim-log li:visible").count() == plain.locator(".sim-lanes g").count()
+    with browser.new_context(reduced_motion="reduce") as context:
+        still = context.new_page()
+        still.goto(url)
+        assert still.locator(".sim-play").inner_text() == "Play"
 
 
 def check_docs(page, url, output):

@@ -116,6 +116,7 @@ p.gate::before { content: ""; width: 7px; height: 7px; background: var(--mint); 
 .lanes { display: block; width: 100%; max-width: 560px; height: auto; margin-top: 20px; overflow: visible }
 .lanes .trunk { stroke: #3d4743; stroke-width: 2; fill: none }
 .lanes .lane { stroke: var(--mint); stroke-width: 2; fill: none; stroke-dasharray: 420; stroke-dashoffset: 0 }
+.lanes.nested .lane { stroke-dasharray: 560 }
 .lanes .dot { fill: var(--mint) }
 .lanes .task { fill: #0a0a0b; stroke: var(--mint); stroke-width: 2 }
 .lanes text { fill: var(--muted); font: 11px var(--mono) }
@@ -123,6 +124,7 @@ p.gate::before { content: ""; width: 7px; height: 7px; background: var(--mint); 
 .lanes .cross { stroke: var(--ink); stroke-width: 2.5; stroke-linecap: round; fill: none }
 .landing { margin-top: 32px }
 .motion .lanes:not(.seen) .lane { stroke-dashoffset: 420 }
+.motion .lanes.nested:not(.seen) .lane { stroke-dashoffset: 560 }
 .motion .lanes .lane { transition: stroke-dashoffset 1.6s cubic-bezier(.6, 0, .2, 1) }
 .motion .lanes .lane + .lane { transition-delay: .25s }
 /* While reading, the line fills to the step in view and lights each node it passes. */

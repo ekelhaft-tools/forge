@@ -37,10 +37,12 @@
           <li><a href="#entries"><span>03</span>Talk to your agent</a></li>
           <li><a href="#plans"><span>04</span>Plans that validate</a></li>
           <li><a href="#checks"><span>05</span>Checks next to the plan</a></li>
-          <li><a href="#oriented"><span>06</span>Stay oriented</a></li>
-          <li><a href="#plugins"><span>07</span>Add your own tools</a></li>
-          <li><a href="#upgrade"><span>08</span>Update and upgrade</a></li>
-          <li><a href="#help"><span>09</span>When something stalls</a></li>
+          <li><a href="#review"><span>06</span>A second opinion</a></li>
+          <li><a href="#delegate"><span>07</span>Split a big task</a></li>
+          <li><a href="#oriented"><span>08</span>Stay oriented</a></li>
+          <li><a href="#plugins"><span>09</span>Add your own tools</a></li>
+          <li><a href="#upgrade"><span>10</span>Update and upgrade</a></li>
+          <li><a href="#help"><span>11</span>When something stalls</a></li>
         </ol>
         <a class="manual" href="https://github.com/ekelhaft-tools/forge/blob/main/docs/usage.md">Full CLI manual <svg class="icon"><use href="#out"/></svg></a>
       </nav>
@@ -203,7 +205,7 @@ Describe the supported formats.
           <li><strong>One branch if you prefer.</strong> Approve with <code>--single-branch</code> and every batch runs in order on the session branch, without task worktrees.</li>
           <li><strong>Stay within the budget.</strong> By default a plan holds at most 15 tasks and 64 KiB, its checks 20 fences and 32 KiB. A committed <code>.forge/budget.toml</code> changes the limits. An excess is a warning you acknowledge; smaller plans or child sessions are better.</li>
           <li><strong>Say how hard a task is.</strong> <code>- **Effort**: mechanical</code> or <code>judgement</code> travels to your agent with the task, so it can pick a model. FORGE never acts on it.</li>
-          <li><strong>Ask for a second model family.</strong> A <code>- **Review**: cross-family</code> line under the plan title, or a committed <code>.forge/review.toml</code>, requires the approving reviewer to report another model family than the author. FORGE compares the reported names and never guesses them from a model.</li>
+          <li><strong>Ask for a second model family.</strong> A <code>- **Review**: cross-family</code> line under the plan title, or a committed <code>.forge/review.toml</code>, requires an approval from another model family than the author. <a href="#review">How it works</a></li>
         </ul>
         <h3>Principles every plan answers</h3>
         <p>Commit your project's rules as <code>.forge/constitution.md</code> before a session starts. Each plan then answers every article that covers its files, and you see the answers before you approve.</p>
@@ -253,11 +255,78 @@ forge checks SESSION --json
 forge checks SESSION --apply --digest DIGEST --json</pre></div>
         </div>
         <p>Supported: <code>bash</code>, <code>sh</code>, <code>python</code>, <code>javascript</code>, <code>ruby</code> and <code>pwsh</code>. Text and JSON fences are skipped. The first failing block stops the run, and the full output stays in a log under your Git directory. During execution, <code class="cmd" data-entry="checks">/forge-checks</code> runs them against the task's submitted revision.</p>
+        <h3>Let FORGE run them</h3>
+        <p>If one command proves a task, FORGE can run it without asking your agent. Put it in a small file outside the plan. A Markdown plan asks for one check, and its name is <code>checks</code>.</p>
+        <div class="split">
+          <div class="code doc"><div class="code-bar"><span>forge.toml</span><span>your file</span></div><pre data-copy>[checks]
+checks = ["cargo", "test", "--locked"]</pre></div>
+          <div class="code"><pre data-copy><i># pass the same file on every call</i>
+forge execute SESSION --config forge.toml \
+  --by worker --apply --json</pre></div>
+        </div>
+        <p>The command runs in the task's own checkout, on the submitted revision. Exit code 0 passes; anything else sends the task back to its author. It is a program with fixed arguments, not a shell line. A plan only names a check; which command runs is decided in your file alone.</p>
       </section>
 
-      <section class="chapter" data-reveal id="oriented" aria-labelledby="oriented-title">
+      <section class="chapter" data-reveal id="review" aria-labelledby="review-title">
         <p class="num" aria-hidden="true">06</p>
-        <p class="label">06 &nbsp; / &nbsp; Stay oriented</p>
+        <p class="label">06 &nbsp; / &nbsp; A second opinion</p>
+        <h2 id="review-title">Reviewed by another model.</h2>
+        <p>FORGE never lets an author approve their own task. You can ask for more: the approval has to come from another model family. A model tends to miss in review what it missed while writing. A different one, or you, looks with other eyes.</p>
+        <div class="split">
+          <div class="code doc"><div class="code-bar"><span>.forge/review.toml</span><span>for every plan</span></div><pre data-copy>cross_family = true
+
+[families]
+claude = "claude"
+codex = "gpt"
+you = "human"</pre></div>
+          <div class="code doc"><div class="code-bar"><span>plan.md</span><span>for this plan only</span></div><pre data-lang="md"># Plan — Playlist import
+
+- **Review**: cross-family
+
+## Summary</pre></div>
+        </div>
+        <p>Commit <code>review.toml</code> before a session starts. The names on the left are the ones people and agents work under in FORGE. A plan can switch the rule on, but never off.</p>
+        <p>In this example Claude wrote T1, and a second Claude tries to approve it. FORGE refuses, and the review stays open until Codex answers.</p>
+        <div class="code doc"><div class="code-bar"><span>forge execute playlists</span><span>refused</span></div><pre><i># reply: "decision": "approve", "by": "claude-2", "family": "claude"</i>
+forge: cross-family review requires a reviewer family other than claude</pre></div>
+        <ul class="rules">
+          <li><strong>You always count.</strong> A person mapped to <code>human</code> may approve the work of any model. Only the file can say who is human.</li>
+          <li><strong>No family, no approval.</strong> FORGE takes the family from the file or from the reply. If it is missing for the author or the reviewer, FORGE rejects the reply. Asking for changes needs no family.</li>
+          <li><strong>Pinned with the plan.</strong> Validation records the rule and the names. If the file changes afterwards, you validate again before you approve.</li>
+          <li><strong>Your agent picks the reviewer.</strong> FORGE compares the names it is given. It starts no model and never guesses a family from a model name.</li>
+        </ul>
+      </section>
+      <section class="chapter" data-reveal id="delegate" aria-labelledby="delegate-title">
+        <p class="num" aria-hidden="true">07</p>
+        <p class="label">07 &nbsp; / &nbsp; Split a big task</p>
+        <h2 id="delegate-title">A task can become a session.</h2>
+        <p>Sometimes a single task turns out to be a project. Hand it to a child session: it gets its own branch, its own plan and its own approval, and comes back as one reviewed result.</p>
+        <svg class="lanes nested" viewBox="0 0 560 172" role="img" aria-label="The session player hands task T1 to the child session playlists. The child runs two tasks of its own in parallel and merges back into player.">
+          <path class="trunk" d="M8 24H552"/>
+          <path class="lane" d="M60 24C100 24 100 80 140 80H400C440 80 440 24 480 24"/>
+          <path class="lane" d="M190 80C220 80 220 136 250 136H310C340 136 340 80 370 80"/>
+          <circle class="dot" cx="60" cy="24" r="5"/><circle class="dot" cx="140" cy="80" r="5"/><circle class="task" cx="280" cy="80" r="5"/><circle class="task" cx="280" cy="136" r="5"/><circle class="dot" cx="370" cy="80" r="5"/><circle class="dot" cx="480" cy="24" r="6"/>
+          <text x="8" y="12">player</text><text x="150" y="66">playlists</text><text x="292" y="68">T1 · M3U</text><text x="292" y="156">T2 · PLS</text><text x="440" y="12">T1 done</text>
+        </svg>
+        <div class="code"><pre data-copy><i># preview, then hand T1 to a new session</i>
+forge task split player T1 --into playlists
+forge task split player T1 --into playlists --by worker --apply
+<i># plan and approve the child like any session, then run both</i>
+forge execute player --recursive --by worker --apply</pre></div>
+        <p>Split a task before anyone has worked on it, and commit the delegation on the parent's branch. The child then starts with its own <code class="cmd" data-entry="brainstorm">/forge-brainstorm</code>. Once it is finished, reviewed and handed off, the same execute command checks the result and accepts it into the parent.</p>
+        <div class="code doc"><div class="code-bar"><span>forge tree player</span><span>output</span></div><pre>2 sessions · 4 leaves {"claimed": 3, "pending": 1} · 0 accepted / 1 delegated · 0 unresolved · longest chain 2
+player · active · 4 leaves · 9ec58f00e800
+  T1 → playlists · active · 2 leaves · 39fc26481f87</pre></div>
+        <ul class="rules">
+          <li><strong>It stays inside its task.</strong> The child may only plan files its parent task owns. Validation rejects everything else.</li>
+          <li><strong>Its own approval.</strong> You approve the child's plan separately. Approving the parent does not cover it.</li>
+          <li><strong>Pause the parent, pause them all.</strong> A paused or aborted parent also stops its children.</li>
+          <li><strong>One view for everything.</strong> <code>forge next</code> and <code>forge analytics</code> take <code>--recursive</code> and cover the whole tree.</li>
+        </ul>
+      </section>
+      <section class="chapter" data-reveal id="oriented" aria-labelledby="oriented-title">
+        <p class="num" aria-hidden="true">08</p>
+        <p class="label">08 &nbsp; / &nbsp; Stay oriented</p>
         <h2 id="oriented-title">Ask Git, not memory.</h2>
         <p>These commands only read and change nothing. Add <code>--json</code> when an agent reads the answer.</p>
         <dl class="commands">
@@ -290,11 +359,28 @@ conflict seek (executing, finished) · 1 file: src/deck.rs
 ready to integrate: cues (on playlists), playlists
 in progress: waveform</pre></div>
         <p>The comparison uses your last fetch. A squash merge normally counts as landed too. Until a finished branch lands, <code>forge inbox</code> keeps it on your list.</p>
+        <h3>What a session used</h3>
+        <p>Your agent may report its model, tokens and cost with each reply. <code>forge analytics SESSION</code> adds them up per task and per model, so you see where the money went and whose work passed review the first time.</p>
+        <div class="code doc"><div class="code-bar"><span>forge analytics playlists</span><span>example figures</span></div><pre>Usage: 6/9 work events reported · 2 models
+  input: 62500 (6 reports)
+    most input: playlists/T1 43000 (4 reports) · playlists/T2 19500 (2 reports)
+    most cost (reported, else priced): playlists/T1 USD 0.56 · playlists/T2 USD 0.23
+  cost reported: USD 0.79
+  model author-model: 3 replies · 3 submissions · 2 first-pass · 1 change requests · 0 failed checks · 2 completed</pre></div>
+        <p>FORGE never estimates: what was not reported stays “not reported”. If your agent reports tokens but no prices, pass your own list with <code>--prices FILE</code>. These figures are part of the session's commits, so everyone who can read the branch can read them.</p>
+        <h3>Stop and go on</h3>
+        <dl class="commands">
+          <div><dt><code>forge pause SESSION</code></dt><dd>Stops new work and shows your reason to whoever tries to continue.</dd></div>
+          <div><dt><code>forge resume SESSION</code></dt><dd>Goes on exactly where it stopped.</dd></div>
+          <div><dt><code>forge abort SESSION</code></dt><dd>Ends the session for good. Every branch and worktree stays.</dd></div>
+          <div><dt><code>forge release SESSION TASK</code></dt><dd>Frees a task its worker gave up on. Only for sessions with a TOML plan.</dd></div>
+        </dl>
+        <p>Each one asks for <code>--by NAME</code> and <code>--reason TEXT</code> and keeps both in the session. Commit that record on the session branch before you go on.</p>
       </section>
 
       <section class="chapter" data-reveal id="plugins" aria-labelledby="plugins-title">
-        <p class="num" aria-hidden="true">07</p>
-        <p class="label">07 &nbsp; / &nbsp; Add your own tools</p>
+        <p class="num" aria-hidden="true">09</p>
+        <p class="label">09 &nbsp; / &nbsp; Add your own tools</p>
         <h2 id="plugins-title">Plugins on your terms.</h2>
         <p>A plugin is a program on your machine. FORGE knows two kinds and ships none.</p>
         <div class="cards">
@@ -331,8 +417,8 @@ forge plugins --check</pre></div>
       </section>
 
       <section class="chapter" data-reveal id="upgrade" aria-labelledby="upgrade-title">
-        <p class="num" aria-hidden="true">08</p>
-        <p class="label">08 &nbsp; / &nbsp; Update and upgrade</p>
+        <p class="num" aria-hidden="true">10</p>
+        <p class="label">10 &nbsp; / &nbsp; Update and upgrade</p>
         <h2 id="upgrade-title">New release, same rules.</h2>
         <p>Ask your agent to follow <a href="/update.txt">update.txt</a>. It runs your installed FORGE against the guide, which compares versions and checksums offline. It never runs the download and writes nothing.</p>
         <div class="code"><pre data-copy>forge update check --guide update.txt --json
@@ -341,11 +427,18 @@ forge update check --guide update.txt --candidate FILE --json</pre></div>
         <div class="code"><pre data-copy>forge install --dry-run
 forge install
 forge install --check</pre></div>
+        <h3>Bring old sessions along</h3>
+        <p>Sessions from an older FORGE workflow stay readable. To continue one, let FORGE turn its open tasks into a new draft. It never copies an approval: you validate and approve the draft like any new plan, and the old branch stays as it is.</p>
+        <div class="code"><pre data-copy><i># which sessions could move, and what stands in the way</i>
+forge migrate --all
+<i># preview one, then write the draft into its own worktree</i>
+forge migrate SESSION
+forge migrate SESSION --apply --revision COMMIT --worktree PATH</pre></div>
       </section>
 
       <section class="chapter" data-reveal id="help" aria-labelledby="help-title">
-        <p class="num" aria-hidden="true">09</p>
-        <p class="label">09 &nbsp; / &nbsp; When something stalls</p>
+        <p class="num" aria-hidden="true">11</p>
+        <p class="label">11 &nbsp; / &nbsp; When something stalls</p>
         <h2 id="help-title">Questions people ask.</h2>
         <div class="faq">
           <details><summary>My shell runs a different <code>forge</code>.</summary><p>Other tools ship a <code>forge</code> command too. Set <code>FORGE_BIN</code> to the absolute path of FORGE; the installed entries use it before anything on <code>PATH</code>.</p></details>

@@ -19,7 +19,7 @@ a:hover, summary:hover { color: var(--mint) }
 .icon { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round }
 header { border-bottom: 1px solid var(--edge) }
 .bar, .brand, nav, .guide, .actions, .button, .label, .supported, .supported span,
-.term-bar, .choices, .targets a, .links, footer { display: flex; align-items: center }
+.term-bar, .targets a, .links, footer { display: flex; align-items: center }
 .bar, .supported, .term-bar, .targets a, footer { justify-content: space-between }
 .bar { height: 86px; gap: 48px }
 .brand { gap: 12px; font-size: 23px; font-weight: 800; letter-spacing: .075em }
@@ -56,11 +56,7 @@ code { font: .9em var(--mono); color: #daeee5 }
 h2 code { font-size: .92em; letter-spacing: -.07em }
 .terminal { background: #0e1010; border: 1px solid #303433; border-radius: 10px; overflow: hidden }
 .term-bar { color: var(--muted); border-bottom: 1px solid var(--edge); padding: 15px 24px; font: 12px var(--mono) }
-.choices { flex-wrap: wrap; gap: 6px 22px; padding: 15px 24px 0 }
-.choices button { font: 13px var(--mono); color: var(--muted); padding: 4px 0; border: 0; border-bottom: 1px solid transparent; background: none }
-.choices button[aria-pressed=true] { border-color: currentColor; color: var(--mint) }
 pre { padding: 24px; color: #d7dddb; font: 14px/1.65 var(--mono); overflow-x: auto }
-.choices ~ pre { min-height: 18.5em }
 .targets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5%; margin-top: 45px }
 h3 { font-size: 23px; letter-spacing: -.04em; margin-bottom: 14px }
 small { font: 12px var(--mono); color: var(--muted); margin-left: 10px }
@@ -119,7 +115,7 @@ nav a[aria-current=page] { color: var(--mint) }
   .legal address, .legal ul { font-size: 16px }
   .section p:not(.label) { font-size: 16px }
   pre { font-size: 12px; padding: 18px; white-space: pre-wrap; overflow-wrap: anywhere }
-  .choices, .term-bar { padding-inline: 18px }
+  .term-bar { padding-inline: 18px }
 }
 @media (max-width: 380px) {
   .button { width: 100% }
@@ -204,4 +200,88 @@ nav a[aria-current=page] { color: var(--mint) }
 }
 @media (max-width: 560px) {
   .numbers { grid-template-columns: minmax(0, 1fr) }
+}
+
+/* The demo session. Without script all steps are listed beside the full log.
+   app.js adds .live: one step at a time, and the log grows with it. */
+.session h2 { max-width: 22ch }
+.section .session-more { margin-top: 28px }
+.session-more a { color: var(--mint) }
+.session-more a:hover { text-decoration: underline }
+.sim { --row: 28px; margin-top: 44px; background: #0e1010; border: 1px solid #303433; border-radius: 10px; overflow: clip }
+.sim-body { display: grid; grid-template: "steps git" 1fr "controls git" auto / minmax(0, 1fr) minmax(0, 420px) }
+.sim-steps { grid-area: steps; list-style: none; margin: 0; padding: 28px 32px }
+.sim-steps > li + li { margin-top: 44px }
+.sim-steps h3 { font-size: 26px; margin: 0 0 18px }
+.talk { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px }
+.talk li { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 4px 18px; font-size: 16px; line-height: 1.6; color: #dfe4e2 }
+.talk li > b { font: 600 12px/1.6rem var(--mono); color: var(--muted) }
+.talk .you > b { color: #ffcf6b }
+.talk .forge > b { color: var(--mint) }
+.talk .codex > b { color: #a7b4ff }
+.talk .forge > div { font: 14px/1.6rem var(--mono); color: var(--muted) }
+.talk .forge code { font-size: inherit }
+.talk strong { font-weight: 650; color: #f5f6f6 }
+.talk .changes { color: #ffcf6b }
+.talk code { overflow-wrap: anywhere }
+.section .sim .sim-why, .section .sim .sim-gate { max-width: 56ch; margin: 22px 0 0; font-size: 15px; line-height: 1.6 }
+.section .sim .sim-why { padding-left: 16px; border-left: 2px solid var(--edge); color: var(--muted) }
+.section .sim .sim-gate { margin-top: 14px; color: #ffcf6b }
+.sim-gate::before, .sim-you::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 10px; background: #ffcf6b; transform: rotate(45deg) }
+.sim-git { grid-area: git; min-width: 0; padding: 28px 24px; border-left: 1px solid var(--edge); background: #0b0c0c }
+.section .sim-git > p { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; max-width: none; margin: 0 0 16px; color: var(--muted); font: 12px/1.6 var(--mono) }
+.sim-log { position: sticky; top: 24px; display: flex; gap: 12px }
+.sim-log ol { flex: 1; min-width: 0; list-style: none; margin: 0; padding: 0 }
+.sim-log li { display: flex; align-items: center; gap: 10px; height: var(--row); color: #c9cfcd; font: 12px/1 var(--mono); white-space: nowrap }
+.sim-log li code { flex: none; width: 7ch; color: #7f8684; font-size: inherit }
+.sim-log li span { overflow: hidden; text-overflow: ellipsis; line-height: 1.5 }
+.sim-log li i { flex: none; color: var(--mint); font-style: normal }
+.sim-lanes { flex: none; width: auto; height: calc(var(--row) * 15) }
+.sim-lanes path { fill: none; stroke: var(--mint); stroke-width: 1.8 }
+.sim-lanes .trunk { stroke: #3a3e3d; stroke-dasharray: 3 5 }
+.sim-lanes circle { fill: #0b0c0c; stroke: var(--mint); stroke-width: 2 }
+.sim-lanes rect { fill: #ffcf6b }
+
+.sim-rail { display: flex; gap: 6px; margin: 0; padding: 18px 24px 0; list-style: none }
+.sim-rail li { flex: 1; min-width: 0 }
+.sim-rail button { width: 100%; padding: 6px 0; border: 0; background: none; color: #858c8a; font: 12px/1.5 var(--mono); text-align: left }
+.sim-rail button::before { content: ""; display: block; height: 3px; margin-bottom: 8px; border-radius: 2px; background: var(--edge) }
+.sim-rail .past::before { background: #1f8f5a }
+.sim-rail [aria-current]::before { background: var(--mint) }
+.sim-rail button:hover, .sim-rail [aria-current] { color: var(--mint) }
+.sim-controls { grid-area: controls; display: flex; flex-wrap: wrap; gap: 10px; padding: 0 32px 28px }
+.sim-controls button { min-height: 44px; padding: 0 18px; border: 1px solid #404244; border-radius: 7px; background: #111213; color: #f5f6f6; font: 600 14px/1 "Inter", "Helvetica Neue", Arial, sans-serif }
+.sim-controls button:hover:not(:disabled) { border-color: var(--mint) }
+.sim-controls button:disabled { color: #6e7573; cursor: default }
+.sim-controls .sim-play { min-width: 78px }
+.sim-controls .sim-next { margin-left: auto; min-width: 176px }
+.sim-controls .gate { border-color: #ffcf6b; background: #ffcf6b; color: #1d1503 }
+.sim-controls .gate:hover:not(:disabled) { border-color: #ffdf9c; background: #ffdf9c }
+.live .sim-steps { display: grid }
+.live .sim-steps > li { grid-area: 1 / 1; margin: 0; visibility: hidden }
+.live .sim-steps > .on { visibility: visible }
+.live .later { visibility: hidden; opacity: 0 }
+.live .sim-log .fresh { color: #f5f6f6 }
+.motion .live .sim-log li, .motion .live .sim-lanes g { transition: opacity .5s var(--d, 0s) }
+.motion .live .on.run .talk li, .motion .live .on.run .sim-why, .motion .live .on.run .sim-gate { animation: rise .45s var(--d, 0s) cubic-bezier(.2, .7, .2, 1) both }
+.motion .live .gate { animation: beckon 2.2s ease-in-out infinite }
+@keyframes beckon { 50% { box-shadow: 0 0 0 6px #ffcf6b2e } }
+@media (max-width: 1050px) {
+  .sim-body { grid-template-columns: minmax(0, 1fr) minmax(0, 330px) }
+  .sim-rail button span { display: none }
+}
+@media (max-width: 800px) {
+  .sim { --row: 22px; margin-top: 30px }
+  .sim-body { grid-template: "steps" "controls" "git" / minmax(0, 1fr) }
+  .sim-rail { padding: 14px 18px 0; gap: 4px }
+  .sim-rail button { padding: 14px 0 6px }
+  .sim-steps { padding: 18px }
+  .talk li { grid-template-columns: minmax(0, 1fr); font-size: 15px }
+  .talk .forge > div { font-size: 13px }
+  .sim-controls { padding: 0 18px 22px }
+  .sim-controls button { padding-inline: 14px }
+  .sim-controls .sim-next { flex: 1; min-width: 130px }
+  .sim-git { padding: 18px; border-left: 0; border-top: 1px solid var(--edge) }
+  .sim-log { position: static; gap: 8px }
+  .sim-log li { gap: 8px; font-size: 11px }
 }
