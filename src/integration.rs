@@ -47,13 +47,20 @@ pub(crate) fn finished(s: &Summary) -> bool {
 pub(crate) fn printable(path: &str) -> String {
     path.chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            if unsafe_in_text(c) {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
             }
         })
         .collect()
+}
+
+/// Whether a character can steer a terminal or reorder the text around it:
+/// controls, and the bidirectional marks, embeddings and isolates.
+pub(crate) fn unsafe_in_text(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Where a session branch stands against the integration target.

@@ -1195,6 +1195,16 @@ fn the_default_packet_budget_applies_without_a_budget_file() {
         t1["plugins_truncated"],
         json!({"wide": {"kept": 1, "dropped": 1}})
     );
+
+    // Text output escapes what JSON leaves raw, and each line still parses.
+    let note = json!("\u{9b}31m\u{202e}\u{7f}note");
+    s.notes(&wide, "T1", json!([note]));
+    let text = s.text(&["execute", "demo"]);
+    assert!(text.contains(r"\u009b31m\u202e\u007fnote"), "{text}");
+    assert!(!text.contains(['\u{9b}', '\u{202e}', '\u{7f}']), "{text:?}");
+    let packet = text.lines().find(|l| l.contains("u009b")).unwrap();
+    let packet: Value = serde_json::from_str(packet).unwrap();
+    assert_eq!(packet["plugins"]["wide"], json!([note]));
 }
 
 #[test]

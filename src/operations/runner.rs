@@ -830,10 +830,10 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
         };
         let mut text = format!("{root} · {phase} · {status} · {} steps", steps.len());
         if let Some(step) = &pass.next {
-            text.push_str(&format!("\n{}", json!(step)));
+            text.push_str(&format!("\n{}", line(&json!(step))));
         }
         for request in &pass.requests {
-            text.push_str(&format!("\n{}", json!(request)));
+            text.push_str(&format!("\n{}", line(&json!(request))));
         }
         for (key, reason) in &pass.blockers {
             text.push_str(&format!("\n{key}: {reason}"));
@@ -846,5 +846,47 @@ pub fn advance(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
             text,
         );
         return Ok(());
+    }
+}
+
+/// A packet as one line of text output. JSON escapes only the characters
+/// below U+0020, but packets carry provider notes: DEL, C1 controls such as
+/// U+009B and bidirectional formatting characters get their JSON escape too,
+/// so a note cannot steer the terminal and the line still parses.
+fn line(packet: &Value) -> String {
+    let raw = packet.to_string();
+    let mut text = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if crate::integration::unsafe_in_text(c) {
+            // All of these are in the basic plane, and compact JSON has them
+            // inside strings only.
+            text.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packet_lines_escape_terminal_and_bidi_characters_and_still_parse() {
+        let packet = json!({"plugins": {"notes": [
+            "a\u{1b}[31m\n\u{7f}\u{9b}31m\u{202e}\u{2066}\u{200f}ü🦀",
+            {"k\u{85}": 1}
+        ]}});
+        let text = line(&packet);
+        assert!(
+            !text.chars().any(crate::integration::unsafe_in_text),
+            "{text:?}"
+        );
+        assert!(
+            text.contains(r"\u007f\u009b31m\u202e\u2066\u200fü🦀"),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), packet);
     }
 }
