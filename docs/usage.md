@@ -59,6 +59,8 @@ at the Git project root. `--global` instead targets the current user, works
 outside Git and binds the invoked executable's absolute path. Project copies
 use `forge` on `PATH`. `FORGE_BIN` takes precedence in both cases. This installs
 the adapters only; it does not replace a binary or edit host configuration.
+Besides the phases of a session, the skill points the agent to `inbox`,
+`overlaps`, `pause`, `resume`, `release` and `doctor`.
 
 ### Optional ticket setup
 
@@ -670,7 +672,8 @@ not stage or commit the change. More previews:
 ```
 
 Repeat list flags to replace a list. Omitted fields keep their values.
-`--clear` accepts `depends`, `issues`, `criteria`, `tests` or `brief`.
+`--clear` accepts `depends`, `issues`, `criteria`, `tests`, `brief` or
+`effort`.
 Task IDs are stable. Edits use `[[task]]` tables and preserve unrelated TOML
 comments. Direct TOML edits are available for gates or coordinated changes
 that cannot be expressed as individually valid steps. `remove` (alias
@@ -678,6 +681,30 @@ that cannot be expressed as individually valid steps. `remove` (alias
 `plan remove` only removes a clean, committed, unpublished `plan.toml`.
 Restore it with `git restore -- .forge/sessions/demo/plan.toml` before
 committing the deletion. Session branches, status notes and worktrees remain.
+
+`task add` and `task update` also set the handoff note, the paired tests and
+the ticket coverage of a task:
+
+```sh
+"$F" task add demo T3 --title "Play audio" --kind implementation \
+  --owns src/playback.rs --verify test --tests T2 \
+  --brief "Keep the position when paused" --issues "github:org/repo#42"
+# With T2 and T3 applied, enter the criterion in plan.toml by hand: in the
+# top-level `criteria` and on T3. Then:
+"$F" task update demo T2 --issues "github:org/repo#42" \
+  --criteria "github:org/repo#42/C1"
+```
+
+- `--brief` is one line of at most 512 bytes for the implementer.
+- `--tests` names the test tasks that cover an implementation task.
+- `--issues` names the tickets a task works on. Once one task names an issue,
+  every task needs one before publication.
+- `--criteria` names acceptance criteria, each as `ISSUE/ID` with an issue of
+  the same task. The plan must list the criterion in its top-level `criteria`,
+  and a task must cover it. No flag writes that list, so a new criterion
+  starts with the hand edit above. After that the flag gives it to other tasks.
+
+[Contracts](#contracts) has the full rules.
 
 `plan SESSION` still **publishes** the current draft. For a session named
 like a subcommand, use `plan -- SESSION`. Publication freezes the plan even
@@ -1709,8 +1736,10 @@ Each claim precedes its checkout. After an interruption inspect `reconcile`.
 Use `worktree demo T1` for a missing checkout and branch, `--reattach` to
 recover a surviving unregistered branch, or `release demo T1 --by worker
 --reason "cancelled before checkout"` if neither exists. Release requires
-the owner or approver. `pause`, `resume` and `abort` take the session,
-`--by` and `--reason`. Abort is terminal; existing work stays in place.
+the owner or approver, and works on native sessions only: a validated Markdown
+session refuses it and continues with `execute`. `pause`, `resume` and `abort`
+take the session, `--by` and `--reason`, for both kinds. Abort is terminal;
+existing work stays in place.
 
 Every check name is project-defined. Record a reference with `--receipt REF`
 or pass `--receipt-file PATH` with a JSON record:

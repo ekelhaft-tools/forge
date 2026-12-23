@@ -1,6 +1,6 @@
 ---
 name: forge-workflow
-description: Use for FORGE brainstorm, research, plan, validate, execute, context, checks, status, diff, abort and review. Start here when resuming a FORGE task.
+description: Use for FORGE brainstorm, research, plan, validate, execute, context, checks, status, inbox, overlaps, diff, abort and review. Start here when resuming a FORGE task.
 ---
 
 Read `.forge/workflows/README.md` when present. Its phases, worktree rules
@@ -18,6 +18,25 @@ parallel execution inside the current harness. Never start another harness.
 
 Preserve brainstorm and research decisions. Use `forge status --json`
 and ask if the session is ambiguous.
+
+## Find and stop work
+
+- `forge inbox --json` lists what waits on a person across local
+  repositories; `--only` keeps to this one. Read it when asked what is open.
+  Report the items and leave the decisions to the user.
+- `forge overlaps [SESSION] --json` shows open sessions that own the same
+  paths, and session branches that conflict with their integration target or,
+  once finished, with each other. Run it before planning and before approval,
+  and raise overlaps with the user.
+- On the user's word `forge pause SESSION --by ACTOR --reason REASON` holds a
+  session; `forge resume` with the same options continues it.
+- `forge release SESSION TASK --by ACTOR --reason REASON` returns a lost claim
+  of a TOML session once its branch and checkout are gone. ACTOR is the
+  claim's owner or the approver.
+- Run these three in the dispatcher checkout and commit the event.
+- `forge doctor [SESSION] --json` checks repository identity and the
+  dispatcher; read `issues`. For a missing task checkout use
+  `forge reconcile SESSION --json` and read `findings` too.
 
 ## Adapter upgrades
 

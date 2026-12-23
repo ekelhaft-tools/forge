@@ -92,6 +92,8 @@ forge execute playback --recursive --json  # preview the next step of an approve
   end, plans, checks and FAQ
 - [CLI manual](docs/usage.md): every command, flag and contract
 - [Design](docs/design.md) and [release process](docs/release.md)
+- [Working on FORGE](https://github.com/ekelhaft-tools/forge/blob/main/AGENTS.md):
+  build, checks and rules for contributors and their agents
 - [Security policy](SECURITY.md)
 
 ## License

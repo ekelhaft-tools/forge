@@ -5,6 +5,10 @@ executables, that source archive (gzip), its Git revision and SHA-256 sums.
 The CLI has no web or Python dependency. This procedure stages files locally,
 signs the sums in a Git tag and then publishes tag and site in that order.
 
+Agents follow the `publish-release` skill in `.claude/skills/`. Only the owner
+starts it. It goes through the sections below and stops for the owner's OK
+before the tag is pushed, the site is deployed and the GitHub release is created.
+
 ## Build
 
 Use an empty private working directory on a Linux x64 host with Git, Rust,
@@ -24,8 +28,9 @@ git get-tar-commit-id < "$OUT/forge.tar"
 
 The archive holds what builds and tests FORGE and what the site serves. It
 leaves out the agent setup of FORGE's own repository (`.claude/`,
-`.opencode/skills/`), the GitHub templates (`.github/`) and `.gitignore`; the
-download section on the site says so.
+`.opencode/skills/`, `.forge/`, `AGENTS.md`, `CLAUDE.md`), the GitHub
+templates (`.github/`) and `.gitignore`; the download section on the site says
+so.
 
 ```sh
 # On the builder, in that private directory.
