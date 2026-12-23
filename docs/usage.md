@@ -861,7 +861,9 @@ C2 = "exception — the manual moves in the next release"
 
 Publication is blocked while an article that covers the plan lacks a valid
 answer. The approved plan digest covers exceptions. Like the review
-mapping, a native plan reads the file at the dispatcher revision.
+mapping, a native plan reads the file at the dispatcher revision. FORGE
+releases without the constitution cannot read a plan with this table. They
+read Markdown plans, but do not check the answers.
 
 Implement and review packets from `execute`, and implementer and reviewer
 rows from `next` and `handoff`, carry the articles that cover the task's

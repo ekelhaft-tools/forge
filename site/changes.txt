@@ -1,7 +1,69 @@
-FORGE 0.4.0 — See what waits and what overlaps, and what each task cost
+FORGE 0.5.0 — Rules every plan answers, your own plugins and a secret scan
 Source revision: {{REVISION}}
 Update: https://forge.ekelhaft.tools/update.txt
 Install: https://forge.ekelhaft.tools/ai-install.txt
+
+A project can commit its principles as .forge/constitution.md. Every plan
+answers the articles that cover its files before approval: complies, not
+applicable or exception, the last two with a reason. A missing answer is an
+error. In a Markdown plan an exception is a warning that needs
+--ack-warnings. Implementers and reviewers get the articles together with
+the answers. FORGE checks the form and never judges the work. The command
+forge constitution shows the committed articles.
+
+forge NAME runs the program forge-NAME from your PATH when no built-in
+command has that name. Context providers add notes to the packets of
+implementers and reviewers. You register them in ~/.forge/plugins.toml with
+an absolute path and the repositories they may see; a repository cannot
+register one. Notes have a size budget, and a failing provider never blocks
+work: forge inbox lists it. Submissions and reviews record keyed
+fingerprints of the notes, never the notes. forge plugins shows what applies
+in a repository, and forge analytics counts deliveries and errors. FORGE
+ships no plugins.
+
+FORGE now scans what it records for secrets: task commits, uncommitted
+changes, session files and the text fields of events and replies. The scan
+needs no setup and cannot be switched off. A finding stops the command and
+names the place and the rule, never the text. Provider notes with a finding
+are held back, and findings in check logs are only reported. forge secrets
+check looks again, and forge secrets allow records an exception with a
+reason. With forge secrets add you list private names, such as hosts or
+customers; they are stored in your home directory as keyed hashes.
+
+The scan covers the whole session again before the pull request. A session
+that began under an older release can therefore stop there because of a
+secret that was committed before the update.
+
+forge overlaps now shows which session branches are not in your default
+branch yet: ready to integrate, in conflict with it, built on another
+session or without shared history. It also names finished branches that
+would collide with each other. Use --into REF to compare with another
+branch. forge inbox lists finished branches until they land. Both commands
+try the merges without a fetch and without changing refs or files. Old
+Markdown sessions count too, so inbox may list more than before.
+
+Without --json, forge execute now escapes characters that could steer a
+terminal or reorder the text around them.
+
+FORGE 0.4.0 and older cannot read sessions with exceptions from the secret
+scan, sessions whose events record deliveries from providers, or TOML plans
+with a [constitution] table. As long as a clone has the branch of such a
+session, 0.4.0 also refuses to work on the other sessions there. Update
+every checkout that shares these sessions.
+
+0.4.0 rejects a .forge/budget.toml with the new key plugin_bytes and uses
+its default limits instead. It reads Markdown plans in a project with a
+constitution, but does not ask for the answers. Existing plans, histories,
+request IDs and digests are unchanged.
+
+Reinstall the harness adapters after the update. The workflow skill now
+covers the constitution, provider notes and secret findings, and tells
+agents when to use inbox, overlaps, pause, resume, release and doctor.
+Existing installs see a conflict for this skill; reply template unless you
+customized it.
+
+0.4.0 — See what waits and what overlaps, and what each task cost
+Source revision: d0a174ffbac5657e49ebc6e8e9a43a19897ee6cc
 
 forge inbox lists, across your local repositories, every session or task
 that waits on a person: a direction to choose, a plan to approve, warnings

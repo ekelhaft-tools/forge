@@ -375,7 +375,7 @@ Not in main @ 925f2ee7: 4 branches · 1 conflicts with it · 0 colliding pairs �
 conflict seek (executing, finished) · 1 file: src/deck.rs
 ready to integrate: cues (on playlists), playlists
 in progress: waveform</pre></div>
-        <p>The comparison uses your last fetch. A squash merge normally counts as landed too. Until a finished branch lands, <code>forge inbox</code> keeps it on your list.</p>
+        <p>The comparison uses your last fetch. A squash merge normally counts as landed too. A branch without shared history, for example after a rewrite, is named on its own line. Until a finished branch lands, <code>forge inbox</code> keeps it on your list.</p>
         <h3>What a session used</h3>
         <p>Your agent may report its model, tokens and cost with each reply. <code>forge analytics SESSION</code> adds them up per task and per model, so you see where the money went and whose work passed review the first time.</p>
         <div class="code doc"><div class="code-bar"><span>forge analytics playlists</span><span>example figures</span></div><pre>Usage: 6/9 work events reported · 2 models
@@ -440,7 +440,8 @@ forge plugins --check</pre></div>
         <p>Ask your agent to follow <a href="/update.txt">update.txt</a>. It runs your installed FORGE against the guide, which compares versions and checksums offline. It never runs the download and writes nothing.</p>
         <div class="code"><pre data-copy>forge update check --guide update.txt --json
 forge update check --guide update.txt --candidate FILE --json</pre></div>
-        <p>Then refresh the adapters. With no names, <code>forge install</code> updates only the agents already installed in this project. If you changed an entry yourself, FORGE writes nothing and asks your agent to merge your rules into the new template; you see the result before it is applied.</p>
+        <p>If others work on the same sessions, update every checkout. An older FORGE may not read what a newer one records; the <a href="/changes.txt">changelog</a> names the cases.</p>
+        <p>Then refresh the adapters. With no names, <code>forge install</code> updates only the agents already installed in this project. When an installed entry differs from the new template, FORGE writes nothing and asks your agent to merge your own rules into it; you see the result before it is applied.</p>
         <div class="code"><pre data-copy>forge install --dry-run
 forge install
 forge install --check</pre></div>
