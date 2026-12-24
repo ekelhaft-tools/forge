@@ -7,6 +7,7 @@ umask 077
 : "${1:?pass the Git archive path}"
 [[ $CARGO_TARGET_DIR = /* && $FORGE_OUT = /* ]] || exit 2
 mkdir -p "$CARGO_TARGET_DIR"
+CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd -P)
 mkdir "$FORGE_OUT"
 revision=$(git get-tar-commit-id < "$1")
 [[ $revision =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || exit 2
@@ -18,6 +19,13 @@ cd "$src"
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 export FORGE_RELEASE_SOURCE="Source revision: $revision"
+# Panic messages name source files. Without this they would show the folders of
+# the build host to every user. The last match wins.
+cargo_home=$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
+remap="--remap-path-prefix=$cargo_home=/cargo"
+remap+=$'\x1f'"--remap-path-prefix=$CARGO_TARGET_DIR=/target"
+remap+=$'\x1f'"--remap-path-prefix=$src=/build"
+export CARGO_ENCODED_RUSTFLAGS=$remap
 
 build() {
   local triple=$1 name=$2 ext=''
@@ -30,6 +38,12 @@ build() {
   }
   install -m 755 "$CARGO_TARGET_DIR/${triple%%.*}/release/forge$ext" "$FORGE_OUT/$name" || return 1
   file "$FORGE_OUT/$name" || return 1
+  local found=0
+  grep -aqF -e "$HOME/" -e "$cargo_home/" -e "$CARGO_TARGET_DIR/" "$FORGE_OUT/$name" || found=$?
+  (( found == 1 )) || {
+    echo "$name holds a path of this host, or could not be searched" >&2
+    return 1
+  }
   if [[ $name = forge-linux-x64 ]]; then
     "$FORGE_OUT/$name" --version || return 1
     "$FORGE_OUT/$name" install --global --all --tickets --dry-run --json >/dev/null || return 1
@@ -43,7 +57,7 @@ build aarch64-apple-darwin forge-macos-arm64 || failed=1
 build x86_64-apple-darwin forge-macos-x64 || failed=1
 build x86_64-pc-windows-gnu forge-windows-x64.exe || failed=1
 # Zig 0.15 does not infer the LLVM unwinder from Rust's --unwindlib flag.
-export CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C link-arg=-lunwind"
+export CARGO_ENCODED_RUSTFLAGS=$remap$'\x1f'-Clink-arg=-lunwind
 build aarch64-pc-windows-gnullvm forge-windows-arm64.exe || failed=1
 (( failed == 0 )) || exit 1
 cd "$FORGE_OUT"

@@ -3,8 +3,8 @@ Source revision: {{REVISION}}
 Update: https://forge.ekelhaft.tools/update.txt
 Install: https://forge.ekelhaft.tools/ai-install.txt
 
-The program is the same as 0.5.1, only the texts change. You do not need to
-update from 0.5.1.
+The program works as in 0.5.1, so you do not need to update from there.
+It no longer holds the names of folders on the computer that built it.
 
 forge-memory is a plugin that keeps notes about your projects, so that
 later tasks see what earlier work learned. The field guide leads from its

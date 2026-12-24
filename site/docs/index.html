@@ -433,9 +433,13 @@ forge plugins --check</pre></div>
           <li><strong>You can trace a bad note.</strong> Submissions and reviews record keyed fingerprints, never the contents. <code>forge plugins fingerprint note.json</code> gives you the one to search for.</li>
         </ul>
         <h3>Keep what earlier work learned</h3>
-        <p><a href="https://github.com/ekelhaft-tools/forge-memory">forge-memory</a> is a plugin of both kinds, from the makers of FORGE. You or your agent write a short note about a file or folder, and later tasks that own this file or one in this folder get it. There is no prebuilt binary yet, so you need Rust to build it. It is tested on macOS and Linux, not on Windows.</p>
-        <div class="code"><pre data-copy>git clone https://github.com/ekelhaft-tools/forge-memory
-cargo install --locked --path forge-memory</pre></div>
+        <p><a href="https://github.com/ekelhaft-tools/forge-memory">forge-memory</a> is a plugin of both kinds, from the makers of FORGE. You or your agent write a short note about a file or folder, and later tasks that own this file or one in this folder get it. It has programs for macOS and Linux, none for Windows yet. This is the way on a Mac with Apple silicon. For other systems put one of the <a href="https://github.com/ekelhaft-tools/forge-memory#install">other file names</a> into the first line, and if your Linux has no <code>shasum</code>, write <code>sha256sum</code> in place of <code>shasum -a 256</code>.</p>
+        <div class="code"><pre data-copy>FILE=forge-memory-macos-arm64
+URL=https://github.com/ekelhaft-tools/forge-memory/releases/latest/download
+curl -fLO "$URL/$FILE" -fLO "$URL/SHA256SUMS"
+shasum -a 256 --check --ignore-missing SHA256SUMS &amp;&amp;
+  mkdir -p ~/.local/bin &amp;&amp; install -m 755 "$FILE" ~/.local/bin/forge-memory</pre></div>
+        <p>The folder has to be in your <code>PATH</code>, or <code>forge memory</code> does not find it.</p>
         <p>Then run this in your project. The name <code>private</code> stays on your computer. If the project is a private fork, read <a href="https://github.com/ekelhaft-tools/forge-memory/blob/main/docs/usage.md#forks-and-markers">Forks and markers</a> first: without a marker the project it came from gets the notes too.</p>
         <div class="code"><pre data-copy><i># create a memory and add this project to it</i>
 forge memory init private --apply
