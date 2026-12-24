@@ -357,20 +357,37 @@ struct Control {
 /// Print a usage error like clap does, except for `forge secrets`: the error
 /// quotes the arguments, and someone may have typed a private name there.
 fn usage(error: &clap::Error) -> std::process::ExitCode {
-    let secrets = Cli::command()
-        .ignore_errors(true)
-        .try_get_matches()
-        .is_ok_and(|args| args.subcommand_name() == Some("secrets"));
+    let matches = Cli::command().ignore_errors(true).try_get_matches().ok();
+    let secrets = matches
+        .as_ref()
+        .and_then(|m| m.subcommand_matches("secrets"));
     // The parser handles `forge help secrets …` itself.
     let args: Vec<_> = std::env::args_os().collect();
     let help = args.windows(2).any(|w| w[0] == "help" && w[1] == "secrets");
-    if !((secrets || help) && error.use_stderr()) {
+    if !((secrets.is_some() || help) && error.use_stderr()) {
         error.exit();
+    }
+    // The usage comes from the definition, so it repeats no argument.
+    if error.kind() == clap::error::ErrorKind::MissingRequiredArgument
+        && let Some(action) = secrets.and_then(|m| m.subcommand_name())
+        && let Some(usage) = secrets_usage(action)
+    {
+        eprintln!("forge: missing arguments\n\n{usage}\n\nSee `forge secrets {action} --help`.");
+        return std::process::ExitCode::from(2);
     }
     eprintln!(
         "forge: invalid arguments, see `forge secrets --help`; names come only from stdin, because arguments stay in shell histories"
     );
     std::process::ExitCode::from(2)
+}
+
+/// The usage of `forge secrets ACTION`, or nothing for an unknown action.
+fn secrets_usage(action: &str) -> Option<String> {
+    let mut command = Cli::command();
+    command.build();
+    let secrets = command.find_subcommand_mut("secrets")?;
+    let usage = secrets.find_subcommand_mut(action)?.render_usage();
+    Some(usage.to_string())
 }
 
 fn main() -> std::process::ExitCode {

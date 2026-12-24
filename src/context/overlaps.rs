@@ -360,6 +360,12 @@ fn render_integration(report: Option<&Report>, remote_only: usize) -> String {
                 };
                 text.push_str(&format!("\n{} then {} · {found}", pair.first, pair.second));
             }
+            if !report.unpaired.is_empty() {
+                text.push_str(&format!(
+                    "\npairs compare only finished branches that merge cleanly; not compared: {}",
+                    report.unpaired.join(", ")
+                ));
+            }
             let unrelated: Vec<&str> = report
                 .branches
                 .iter()

@@ -374,8 +374,9 @@ player · active · 4 leaves · 9ec58f00e800
 Not in main @ 925f2ee7: 4 branches · 1 conflicts with it · 0 colliding pairs · 0 integrated
 conflict seek (executing, finished) · 1 file: src/deck.rs
 ready to integrate: cues (on playlists), playlists
-in progress: waveform</pre></div>
-        <p>The comparison uses your last fetch. A squash merge normally counts as landed too. A branch without shared history, for example after a rewrite, is named on its own line. Until a finished branch lands, <code>forge inbox</code> keeps it on your list.</p>
+in progress: waveform
+pairs compare only finished branches that merge cleanly; not compared: seek, waveform</pre></div>
+        <p>A colliding pair is two finished branches that each fit your default branch, but not together. Work in progress is not compared yet, so look again when it is done. The comparison uses your last fetch. A squash merge normally counts as landed too. A branch without shared history, for example after a rewrite, is named on its own line. Until a finished branch lands, <code>forge inbox</code> keeps it on your list.</p>
         <h3>What a session used</h3>
         <p>Your agent may report its model, tokens and cost with each reply. <code>forge analytics SESSION</code> adds them up per task and per model, so you see where the money went and whose work passed review the first time.</p>
         <div class="code doc"><div class="code-bar"><span>forge analytics playlists</span><span>example figures</span></div><pre>Usage: 6/9 work events reported · 2 models

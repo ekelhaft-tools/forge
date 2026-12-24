@@ -614,13 +614,20 @@ fn unintegrated_branches_wait_to_be_integrated() {
         report["pairs"],
         serde_json::json!([{"first":"ready","second":"twin","files":["c"]}])
     );
+    // No pair says nothing about a branch in progress or in conflict.
+    let unpaired = serde_json::json!(["running", "stale"]);
+    assert_eq!(report["unpaired"], unpaired);
     assert_eq!(overlaps["remote_only"], 0);
 
     let one = env.run(&repo, &["overlaps", "stale"]);
     assert_eq!(states(&one), [("stale".into(), "conflict".into(), true)]);
     assert_eq!(one["integration"]["pairs"], serde_json::json!([]));
+    assert_eq!(one["integration"]["unpaired"], serde_json::json!(["stale"]));
     let paired = env.run(&repo, &["overlaps", "twin"]);
     assert_eq!(paired["integration"]["pairs"].as_array().unwrap().len(), 1);
+    assert_eq!(paired["integration"]["unpaired"], unpaired);
+    let landed = env.run(&repo, &["overlaps", "merged"]);
+    assert_eq!(landed["integration"]["unpaired"], serde_json::json!([]));
 
     // Against an older target, the stale branch merges cleanly.
     let older = env.run(&repo, &["overlaps", "stale", "--into", "release"]);
@@ -648,6 +655,10 @@ fn unintegrated_branches_wait_to_be_integrated() {
     assert!(text.contains("\nready to integrate: ready, twin"), "{text}");
     assert!(text.contains("\nin progress: running"), "{text}");
     assert!(text.contains("\nready then twin · 1 file: c"), "{text}");
+    assert!(
+        text.contains("\npairs compare only finished branches that merge cleanly; not compared: running, stale"),
+        "{text}"
+    );
     env.assert_no_paths(&text);
     // Probe merges leave no objects, refs or files behind.
     assert_eq!(objects_untimed(env.snapshot(&[&repo])), before);
@@ -926,6 +937,7 @@ fn clones_and_bare_repositories_find_their_target() {
     assert_eq!(overlaps["remote_only"], 2);
     assert_eq!(overlaps["integration"]["into"], "origin/main");
     assert_eq!(overlaps["integration"]["branches"], serde_json::json!([]));
+    assert_eq!(overlaps["integration"]["unpaired"], serde_json::json!([]));
     let text = String::from_utf8(env.forge(&clone, &["overlaps"]).stdout).unwrap();
     assert!(
         text.contains(

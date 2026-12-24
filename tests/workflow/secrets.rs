@@ -320,6 +320,24 @@ fn a_name_typed_as_an_argument_is_refused_without_repeating_it() {
 }
 
 #[test]
+fn a_missing_argument_is_named_without_repeating_the_others() {
+    let env = Env::new();
+    for (args, usage) in [
+        (&["check"][..], "check [OPTIONS] <SESSION> [TASK]"),
+        (&["check", "--json"], "check [OPTIONS] --file <FILE>"),
+        (&["allow", "demo", NAME], "--by <BY> --reason <REASON>"),
+    ] {
+        let out = env.forge(&[&["secrets"], args].concat(), "");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(text.contains("missing arguments"), "{args:?}: {text}");
+        assert!(text.contains(usage), "{args:?}: {text}");
+        assert!(!text.contains("stdin"), "{args:?}: {text}");
+        env.leaks_nothing(NAME, &[&out]);
+    }
+}
+
+#[test]
 fn a_list_that_would_be_too_large_is_not_written() {
     let env = Env::new();
     env.json(&["add"], "lighthouse\n", true);
@@ -2378,12 +2396,15 @@ fn another_person_cannot_fill_a_place_that_the_log_counts() {
     env.allow("private-name", &name, "operator", &[], true);
     assert_eq!(env.session(&[]), left);
 
-    // An event is written only when the details can be saved.
+    // An event is written only when the details can be saved. Root ignores
+    // the permissions, as in many containers, so nothing would fail there.
     let dir = env.home.join(".forge/secrets");
     let events = env.events();
     let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
     mode(0o500);
-    env.allow("private-name", &other, "operator", &[], false);
+    if tempfile::NamedTempFile::new_in(&dir).is_err() {
+        env.allow("private-name", &other, "operator", &[], false);
+    }
     mode(0o700);
     assert_eq!(env.events(), events);
     env.allow("private-name", &other, "operator", &[], true);

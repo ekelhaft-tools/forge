@@ -577,6 +577,7 @@ conflict seek (executing, finished) · 2 files: src/seek.rs, README.md
 ready to integrate: loops, sync (on waveform)
 in progress: waveform
 loops then sync · 1 file: src/deck.rs
+pairs compare only finished branches that merge cleanly; not compared: scrubber, seek, waveform
 no shared history with origin/main: scrubber
 ```
 
@@ -595,13 +596,16 @@ finished, clean branches where the second conflicts once the first has
 landed on the target, with the conflicting `files`; branches that touch no
 common path are not merged at all. A branch that already conflicts with the
 target, shares no history with it or could not be probed is not paired:
-bring it up to date first, and its pairs follow. A pair whose probe fails is
-listed with its `error`, no `files`, and does not count as colliding. No
-failed probe fails the command. `SESSION` limits branches and pairs to that
-session. The probe uses committed refs as they stand, without a fetch;
-merges run in a temporary object store as for `inbox`. `remote_only` counts
-session branches that exist only as remote-tracking refs. `integration` is
-null when no target is found.
+bring it up to date first, and its pairs follow. A branch in progress is not
+paired either, so zero colliding pairs is no promise for running work.
+`unpaired` names the sessions left out for either reason, also in text output.
+A pair whose probe fails is listed with its `error`, no `files`, and does not
+count as colliding. No failed probe fails the command. `SESSION` limits
+branches and pairs to that session; `unpaired` then names what it was not
+compared with, or only the session itself when it is not paired. The probe uses
+committed refs as they stand, without a fetch; merges run in a temporary object
+store as for `inbox`. `remote_only` counts session branches that exist only as
+remote-tracking refs. `integration` is null when no target is found.
 
 ## Migrate a legacy session
 
@@ -1795,3 +1799,6 @@ cargo test --locked --offline
 ```
 
 The tests create disposable Git repositories and isolated installation paths.
+They wait mostly for the disk, because FORGE syncs every record it writes. A
+`TMPDIR` in memory, such as `/dev/shm` on Linux, makes them faster. It must
+allow executables, which some containers forbid there.

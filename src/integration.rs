@@ -367,6 +367,13 @@ pub(crate) struct Branch {
     pub(crate) state: State,
 }
 
+impl Branch {
+    /// Whether the branch is compared with the others: it could land now.
+    fn paired(&self) -> bool {
+        self.finished && self.state == State::Clean
+    }
+}
+
 /// Two finished branches that each merge cleanly but not one after the other,
 /// or whose pair probe failed.
 #[derive(Debug, Serialize)]
@@ -386,6 +393,9 @@ pub(crate) struct Report {
     pub(crate) integrated: usize,
     pub(crate) branches: Vec<Branch>,
     pub(crate) pairs: Vec<Collision>,
+    /// Sessions whose branches were not compared with the others, so `pairs`
+    /// says nothing about them: unfinished ones, and ones that do not merge.
+    pub(crate) unpaired: Vec<String>,
 }
 
 /// Probe every session branch that was not given up. Pairs are probed only
@@ -414,10 +424,7 @@ pub(crate) fn report(probe: &mut Probe, sessions: &[&Summary], selected: Option<
             state,
         });
     }
-    let ready: Vec<&Branch> = branches
-        .iter()
-        .filter(|b| b.finished && b.state == State::Clean)
-        .collect();
+    let ready: Vec<&Branch> = branches.iter().filter(|b| b.paired()).collect();
     let candidates: Vec<(&Branch, &Branch)> = ready
         .iter()
         .enumerate()
@@ -441,8 +448,17 @@ pub(crate) fn report(probe: &mut Probe, sessions: &[&Summary], selected: Option<
             error,
         });
     }
+    let mut unpaired: Vec<String> = branches
+        .iter()
+        .filter(|b| branches.len() > 1 && !b.paired())
+        .map(|b| b.session.clone())
+        .collect();
     if let Some(id) = selected {
         branches.retain(|b| b.session == id);
+        // The others matter only to a session that is compared itself.
+        if !branches.iter().any(Branch::paired) {
+            unpaired.retain(|session| session == id);
+        }
     }
     Report {
         into: probe.name.clone(),
@@ -450,6 +466,7 @@ pub(crate) fn report(probe: &mut Probe, sessions: &[&Summary], selected: Option<
         integrated,
         branches,
         pairs,
+        unpaired,
     }
 }
 

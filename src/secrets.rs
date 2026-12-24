@@ -44,11 +44,15 @@ pub enum Action {
     Remove,
     /// Scan for secrets and private names. Read-only; fails on a finding.
     /// Run a session's scan from its dispatcher checkout.
+    #[command(
+        override_usage = "forge secrets check [OPTIONS] <SESSION> [TASK]\n       forge secrets check [OPTIONS] --file <FILE>"
+    )]
     Check {
-        /// Scan this file.
+        /// Scan this file instead of a session.
         #[arg(long, required_unless_present = "session", conflicts_with = "session")]
         file: Option<PathBuf>,
         /// Scan what this session adds: its artifacts, commits and names.
+        /// Required without `--file`.
         session: Option<String>,
         /// Scan only this task's commits and uncommitted changes.
         task: Option<String>,

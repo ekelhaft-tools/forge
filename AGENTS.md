@@ -27,8 +27,10 @@ cargo test --locked
 A change to the site also passes `python3 tools/check-site.py` on a staged
 site, see `docs/release.md`.
 
-The full suite takes minutes. While you work, run the part you touch, such as
-`cargo test --locked --test inbox` or
+The full suite takes minutes, most of them waiting for the disk: FORGE syncs
+every record it writes. On Linux, `TMPDIR=/dev/shm cargo test --locked` keeps
+the test repositories in memory; the directory must allow executables. While
+you work, run the part you touch, such as `cargo test --locked --test inbox` or
 `cargo test --locked --test workflow install::`.
 
 ## Run FORGE
