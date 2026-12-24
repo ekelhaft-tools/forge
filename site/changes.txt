@@ -1,7 +1,29 @@
-FORGE 0.5.0 — Rules every plan answers, your own plugins and a secret scan
+FORGE 0.5.1 — Overlaps say what they left out, and the site prints
 Source revision: {{REVISION}}
 Update: https://forge.ekelhaft.tools/update.txt
 Install: https://forge.ekelhaft.tools/ai-install.txt
+
+forge overlaps compares only finished branches that merge cleanly. It now
+names the sessions it did not compare, so that zero colliding pairs is not
+mistaken for a promise about running work. With --json they are listed in
+integration.unpaired.
+
+When an argument is missing, the forge secrets commands show their usage.
+Before, forge secrets check answered that names come only from standard
+input. The message still repeats nothing that you typed.
+
+The website and the field guide can be printed or saved as PDF. The field
+guide now covers forge doctor. The guides say how many files an install
+writes for a harness: twelve, or fourteen for Codex, and one more with
+--tickets. The site shows the coding agents without marks that resemble
+their logos.
+
+0.5.0 and 0.5.1 read each other's sessions. The harness adapters are the
+same as in 0.5.0 and need no reinstall. When you update from 0.4.0 or
+older, follow the notes of 0.5.0 below as well.
+
+0.5.0 — Rules every plan answers, your own plugins and a secret scan
+Source revision: 1a2b8b78c04d9bd46e815fe6a9739b11900bfdd1
 
 A project can commit its principles as .forge/constitution.md. Every plan
 answers the articles that cover its files before approval: complies, not
