@@ -1,7 +1,25 @@
-FORGE 0.5.1 — Overlaps say what they left out, and the site prints
+FORGE 0.5.2 — The field guide introduces forge-memory
 Source revision: {{REVISION}}
 Update: https://forge.ekelhaft.tools/update.txt
 Install: https://forge.ekelhaft.tools/ai-install.txt
+
+The program is the same as 0.5.1, only the texts change. You do not need to
+update from 0.5.1.
+
+forge-memory is a plugin that keeps notes about your projects, so that
+later tasks see what earlier work learned. The field guide leads from its
+installation to the first note. It is a program of its own and does not
+come with FORGE: https://github.com/ekelhaft-tools/forge-memory
+
+Two command blocks of the field guide did not run in every shell when you
+pasted them, because a comment had an apostrophe. Now they do.
+
+0.5.0, 0.5.1 and 0.5.2 read each other's sessions. The harness adapters are
+the same as in 0.5.0 and need no reinstall. When you update from 0.4.0 or
+older, follow the notes of 0.5.0 below as well.
+
+0.5.1 — Overlaps say what they left out, and the site prints
+Source revision: b1ee958e75c946613c32a20d891cd0c2be2919ce
 
 forge overlaps compares only finished branches that merge cleanly. It now
 names the sessions it did not compare, so that zero colliding pairs is not
