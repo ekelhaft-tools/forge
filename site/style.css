@@ -45,8 +45,8 @@ button, summary { cursor: pointer }
 textarea { width: 92%; height: 120px; color: white; background: #141615; font: 14px/1.6 var(--mono); padding: 10px; margin: 12px 0 }
 .supported { gap: 18px; color: #c1c5c6; border-block: 1px solid var(--edge); padding-block: 33px }
 .supported span { font-size: clamp(15px, 1.3vw, 19px); font-weight: 600; letter-spacing: -.035em; gap: .5em }
-.supported svg { width: 1.33em; height: 1.33em }
-.supported svg:not([fill]) { fill: currentColor }
+/* Two letters, not a logo: the agents' marks belong to their makers. */
+.mark { display: inline-grid; flex: none; place-items: center; width: 2.1em; height: 2.1em; border: 1px solid #4a4f51; border-radius: 5px; color: var(--muted); font: 600 11px/1 var(--mono); letter-spacing: 0 }
 .supported .label { font-size: 11px; color: #939898; letter-spacing: .12em; font-weight: 500 }
 .section { padding-block: clamp(69px, 7.5vw, 110px); border-bottom: 1px solid var(--edge) }
 .demo { display: grid; grid-template-columns: 42% 51%; justify-content: space-between; align-items: center }
@@ -71,6 +71,7 @@ details pre { margin-top: 18px; background: #111312; color: var(--mint) }
 footer { color: var(--muted); padding-block: 32px; font: 12px var(--mono); gap: 14px 32px; flex-wrap: wrap }
 footer nav { gap: 12px 24px; margin-left: 0; font-size: inherit; color: var(--muted); flex-wrap: wrap }
 footer nav a:hover { color: var(--mint) }
+footer .owners { width: 100%; color: #858c8a }
 .legal > * { max-width: 72ch }
 .legal h1 { font-size: clamp(38px, 5vw, 64px); margin: 20px 0 8px; letter-spacing: -.05em }
 .legal h2 { font-size: 20px; letter-spacing: -.02em; margin-top: 44px; line-height: 1.3 }
@@ -284,4 +285,63 @@ nav a[aria-current=page] { color: var(--mint) }
   .sim-git { padding: 18px; border-left: 0; border-top: 1px solid var(--edge) }
   .sim-log { position: static; gap: 8px }
   .sim-log li { gap: 8px; font-size: 11px }
+}
+
+/* Print and PDF: dark ink on white. Every block shows, also what the screen
+   reveals on scroll, plays step by step or folds; controls and decoration go. */
+@media print {
+  @page { margin: 16mm 15mm }
+  :root { --mint: #08683c; --muted: #3d4245; --edge: #c9cdcf; color-scheme: light; background: #fff; color: #111; font-size: 10.5pt; line-height: 1.5 }
+  *, ::before, ::after { background: none !important; color: inherit !important; box-shadow: none !important; text-shadow: none !important; animation: none !important; transition: none !important }
+  a, .label, em, h2 code, dt code { color: var(--mint) !important }
+  header nav, .guide, .actions, .hint, #prompt, .stack, .pulse, .icon, .label i, .sim-rail, .sim-controls, footer nav, footer a[href="#top"] { display: none !important }
+  /* Firefox prints a running animation as it stands, so name what may still be on its way in. */
+  .motion .reveal, .motion .terminal .ln, .motion .hero .intro > *, .motion .doc-hero > *, .live .sim-steps > li, .live .talk li, .live .sim-why, .live .sim-gate, .live .later { opacity: 1 !important; visibility: visible !important; transform: none !important }
+  .motion .terminal pre::after { content: none }
+  details::details-content { content-visibility: visible }
+  main a[href^="http"]::after { content: " (" attr(href) ")"; overflow-wrap: anywhere; font: 8pt var(--mono) }
+
+  .wrap { width: 100%; max-width: none }
+  .bar { height: auto; padding-bottom: 4mm }
+  .hero { display: block; padding: 10mm 0 6mm; text-align: left }
+  .hero .label, .supported .label { justify-content: flex-start }
+  .lead, .section p:not(.label), .legal > * { max-width: none !important }
+  .lead { margin: 0 }
+  .section { padding-block: 9mm }
+  h1 { font-size: 30pt; margin: 4mm 0 }
+  h2 { font-size: 19pt; max-width: none !important }
+  h3, .sim-steps h3 { font-size: 13pt }
+  p, li, dd, td, address, .lead, .section p:not(.label), .section .versus p, .talk li, .legal ul { font-size: 10.5pt !important }
+  pre, .talk .forge > div { font-size: 8.5pt; white-space: pre-wrap; overflow-wrap: anywhere }
+  pre, .terminal, .sim { overflow: visible; border-color: var(--edge) }
+  summary { list-style: none; font-weight: 600 }
+  .supported { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 3mm 7mm; padding-block: 5mm }
+  .supported .label { width: 100% }
+  .versus, .numbers, .targets, .sim { margin-top: 7mm }
+  .versus li { padding: 4mm 0 }
+  .versus .without span { text-decoration: line-through }
+  .targets { grid-template-columns: repeat(3, 1fr) }
+  .targets a { padding-block: 2.5mm; font-size: 9pt }
+  .links { flex-flow: row wrap; gap: 2mm 7mm; margin: 6mm 0; font-size: 9pt }
+  .legal h1 { font-size: 26pt }
+  .legal h2 { font-size: 13pt; margin-top: 5mm }
+  .legal section { margin-top: 5mm; padding-top: 0 }
+  article.legal { padding-block: 5mm 3mm }
+  article.legal p.stand { margin-top: 5mm }
+  .demo { display: block }
+  .panels { margin-top: 6mm }
+  .sim-body { display: block }
+  .live .sim-steps { display: block }
+  .live .sim-steps > li + li { margin-top: 8mm }
+  .talk li { grid-template-columns: 28mm minmax(0, 1fr) }
+  .sim-git { border-left: 0; border-top: 1px solid var(--edge) }
+  .sim-log { position: static }
+  .sim-lanes circle { fill: #fff }
+  .sim-lanes rect { fill: #8a6100 }
+
+  h1, h2, h3, .label, summary, .term-bar { break-after: avoid }
+  h2 + p, h3 + p { break-before: avoid }
+  p { orphans: 3; widows: 3 }
+  footer { break-before: avoid; padding-block: 5mm }
+  li, tr, pre, .numbers, .targets, .sim-git, .terminal, .legal address { break-inside: avoid }
 }

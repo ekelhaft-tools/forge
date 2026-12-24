@@ -49,10 +49,10 @@
 .agents button { display: inline-flex; align-items: center; gap: 9px; padding: 9px 15px; border-radius: 999px; border: 1px solid #34383a;
   background: #0f1111; color: #bdc0c3; font: 600 14px/1 "Inter", "Helvetica Neue", Arial, sans-serif; letter-spacing: -.01em;
   transition: border-color .2s, color .2s, background .2s, box-shadow .2s }
-.agents svg { width: 17px; height: 17px; flex: none }
-.agents svg:not([fill]) { fill: currentColor }
+.agents .mark { margin: -4px 0 -4px -5px; transition: border-color .2s, color .2s }
 .agents button:hover { border-color: #5b615f; color: var(--ink) }
 .agents button[aria-checked=true] { border-color: var(--mint); color: var(--mint); background: var(--moss); box-shadow: 0 0 0 4px #39ff9f14, 0 0 22px #39ff9f22 }
+.agents button[aria-checked=true] .mark { border-color: currentColor; color: inherit }
 .picked { margin-top: 18px; color: var(--muted); font: 13px/1.7 var(--mono) }
 .picked strong { color: var(--ink); font-weight: 600 }
 
@@ -236,4 +236,37 @@ tr.user-only td:first-child code::after { content: ""; display: inline-block; wi
 }
 @media (max-width: 560px) {
   .chapter .num { display: none }
+}
+
+/* Print and PDF, on top of the rules in /style.css. */
+@media print {
+  .docs-page { --ink: #111; --deep: #fff; --moss: #fff; --moss-edge: var(--edge) }
+  .progress, .rail, .agents, .picker > .label, .copy, .chapter .num, .doc-hero::before, .doc-hero::after, .flow::before, .motion .flow::after, .next-read { display: none !important }
+  .docs { display: block }
+  .doc-hero { padding: 10mm 0 6mm }
+  .doc-hero h1 { font-size: 30pt; margin: 4mm 0 }
+  .picker { margin-top: 6mm; padding-top: 4mm }
+  .chapter { padding-block: 9mm }
+  .chapter > h3 { margin-top: 8mm }
+  .chapter > p:not(.label):not(.num), .chapter > h3 + p { max-width: none; margin-top: 3mm }
+  .cards, .rules, .commands { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6mm }
+  .cards { overflow: visible; border: 0; break-inside: avoid }
+  .cards article { padding: 4mm 5mm; border: 1px solid var(--edge) }
+  .commands div, .code, .tree, .flow li, .faq details, .note, .lanes, .rules li { break-inside: avoid }
+  .code { margin-top: 4mm; overflow: visible }
+  .code, .tree pre, td, p.gate { border-color: var(--edge) }
+  .code pre, .tree pre { padding: 4mm 5mm; font-size: 8.5pt }
+  .code-bar + pre { padding-right: 5mm }
+  .flow, .tree, .faq, .table-wrap { margin-top: 7mm }
+  .flow li { padding-bottom: 6mm }
+  .table-wrap { overflow: visible }
+  .note { max-width: none; border-radius: 0; border-left-color: #08683c }
+  table { min-width: 0 }
+  thead { display: table-header-group }
+  th, td { padding: 2mm 4mm }
+  .faq summary { padding: 3mm 0 1mm; font-size: 11pt }
+  .faq summary::after { content: none }
+  .faq details p { max-width: none; padding-bottom: 3mm }
+  .motion .lanes .lane { stroke-dashoffset: 0 !important }
+  .lanes .task { fill: #fff }
 }

@@ -17,7 +17,6 @@ const GUIDE_OMITS: &[&str] = &[
     "claim",
     "complete",
     "dispatch",
-    "doctor",
     "gate",
     "handoff",
     "init",

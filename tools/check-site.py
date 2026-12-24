@@ -85,9 +85,10 @@ def check(browser, url, output):
         assert "Gregor Mayr" in text and "legal@ekelhaft.tools" in text, name
         assert page.locator(f'footer a[href="/{name}"]').is_visible(), name
     check_docs(page, url, output)
+    check_print(browser, url)
     assert not errors, errors
     print("6 viewports, clipboard + fallback, the demo session, 3 agent guides, 8 downloads,"
-          " licences, security.txt, 3 legal pages and the field guide OK")
+          " licences, security.txt, 3 legal pages, the field guide and print OK")
 
 
 GATES = {"Brainstorm": "Pick option A", "Approve": "Approve the plan", "Hand off": "Merge the pull request"}
@@ -126,6 +127,27 @@ def check_session(browser, page, url):
         still = context.new_page()
         still.goto(url)
         assert still.locator(".sim-play").inner_text() == "Play"
+
+
+# Text that print leaves out on purpose, and what is wrong with the rest.
+NOT_PRINTED = ".hint, .sim-rail, .pulse, .chapter .num, .picker > .label, .next-read"
+PRINT_FAULTS = """skip => [...document.querySelectorAll("main :is(h1, h2, h3, p, li, dt, dd, td, pre, summary)")]
+  .filter(e => !e.closest(skip) && e.textContent.trim())
+  .filter(e => !e.checkVisibility({opacityProperty: true, visibilityProperty: true})
+    || getComputedStyle(e).color.match(/\\d+/g).slice(0, 3).some(part => part > 128))
+  .map(e => `${e.localName}: ${e.textContent.trim().slice(0, 40)}`)"""
+
+
+def check_print(browser, url):
+    """Print shows every step, fold and reveal in dark ink, even if nobody scrolled."""
+    for name in ("", "docs/", "impressum/", "datenschutz/", "privacy/"):
+        page = browser.new_page(viewport={"width": 680, "height": 900})  # A4 between its margins
+        page.goto(url + name)
+        page.emulate_media(media="print")
+        faults = page.evaluate(PRINT_FAULTS, NOT_PRINTED)
+        assert not faults, (name, len(faults), faults[:5])
+        assert page.evaluate("document.documentElement.scrollWidth") <= 680, name
+        page.close()
 
 
 def check_docs(page, url, output):

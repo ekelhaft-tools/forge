@@ -77,8 +77,11 @@ credentials or dispatch tasks as part of installation.
      forge install HARNESS --json
      forge install HARNESS --check --json
 
-   Inspect the preview. Stop on unexpected paths. Skip writes if all entries
-   are current or adapted. On status waiting, you are the migration agent:
+   Inspect the preview. Expect twelve files for a harness: forge-workflow and
+   the eleven entries of step 5. Codex has fourteen, with agents/openai.yaml
+   for forge-execute and forge-abort. --tickets adds forge-tickets. Stop on
+   unexpected paths. Skip writes if all entries are current or adapted.
+   On status waiting, you are the migration agent:
    follow migration.instructions. Compare each conflict with its template
    and preserve local rules, permissions and native roles. Return one reply
    using migration.request_id and files as in migration.reply_example.

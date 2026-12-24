@@ -77,6 +77,9 @@ Every agent gets the same eleven entries and the `forge-workflow` skill.
 `forge-execute` and `forge-abort` are marked user-only wherever the agent
 supports it, so the model does not start them on its own.
 
+The names of the agents belong to their owners. FORGE is an independent project
+and not affiliated with them.
+
 ## Example
 
 ```sh

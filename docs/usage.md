@@ -92,7 +92,8 @@ plans need no ticket references, account or connector.
 Every harness gets `skills/forge-workflow/SKILL.md` and the same eleven
 entries: `forge-brainstorm`, `forge-research`, `forge-plan`, `forge-validate`,
 `forge-execute`, `forge-context`, `forge-artifact`, `forge-checks`, `forge-status`,
-`forge-diff` and `forge-abort`.
+`forge-diff` and `forge-abort`. That makes twelve files, and fourteen for
+Codex, which gets two policy files as well; `--tickets` adds one more.
 Use the native entry style above for `forge-context SESSION [TASK]`. It reads
 the compact context and checks live readiness without editing the checkout. Harnesses
 can discover each other's skill directories. `--all` selects all eight.

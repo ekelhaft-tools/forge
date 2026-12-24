@@ -1,10 +1,12 @@
 // Field guide: agent picker, copy buttons, chapter tracking. No storage, no network.
+const FILES = "twelve files in all";
 const AGENTS = {
   opencode: { name: "OpenCode", entry: "/", dir: ".opencode/", home: "~/.config/opencode/",
     lock: "OpenCode runs commands only when you type them." },
   claude: { name: "Claude Code", entry: "/", dir: ".claude/", home: "~/.claude/",
     lock: "Claude Code commands carry `disable-model-invocation`, so the model never runs them on its own." },
   codex: { name: "Codex", entry: "$", dir: ".agents/", home: "~/.agents/",
+    files: "fourteen files in all: Codex also gets an `agents/openai.yaml` beside the execute and abort skills",
     lock: "FORGE adds `agents/openai.yaml` with `allow_implicit_invocation: false` beside both skills, so Codex waits for you." },
   cursor: { name: "Cursor", entry: "/", dir: ".cursor/", home: "~/.cursor/",
     lock: "Both skills set `disable-model-invocation`, so Cursor loads them only when you type them." },
@@ -41,6 +43,7 @@ function pick(id, focus) {
   for (const el of document.querySelectorAll("[data-agent]")) {
     const key = el.dataset.agent;
     if (key === "lock") rich(el, agent.lock);
+    else if (key === "files") rich(el, agent.files ?? FILES);
     else el.textContent = key === "id" ? id : agent[key];
   }
 }
