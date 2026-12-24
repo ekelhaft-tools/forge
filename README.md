@@ -27,7 +27,7 @@ files, forget what was agreed and leave you a pile of branches to untangle.
 | Context is lost between sessions, models and people. | Any agent picks up a task from a compact brief in Git. |
 | Nobody knows which plan was approved. | Approval pins one plan digest on one base commit. |
 | Each agent follows its own rules file, and no plan is checked against the project's principles. | A committed constitution lists them; every plan answers each article before approval, and packets carry the articles to implementers and reviewers. |
-| Extra context means pasting notes into prompts, or a tool that reads every repository. | Plugins add context from programs you register, scoped to the repositories you list and kept within a budget. Each delivery is fingerprinted, and a failing plugin never blocks work. |
+| Extra context means pasting notes into prompts, or a tool that reads every repository. | Plugins such as [forge-memory](https://github.com/ekelhaft-tools/forge-memory) add context from programs you register, scoped to the repositories you list and kept within a budget. Each delivery is fingerprinted, and a failing plugin never blocks work. |
 | A token or a private host name slips into a commit, a review note or the plan. | FORGE scans them before they become permanent, against built-in rules and your private list. A finding names place and rule, never the secret, and an exception needs a reason on record. |
 | "Done" means the agent said so. | A task counts once its checks ran on the submitted revision and another reviewer approved it, from another model family if you ask for it. |
 | A crash loses the run. | Every decision is a commit. Run the same command again to resume. |

@@ -1173,8 +1173,9 @@ the first met in session name order; the attempts of further names add to
 has the same object for the whole tree, with each session counted once and
 names met in tree order.
 
-Shared memory across sessions is planned as the first provider,
-`forge-memory`, in its own repository.
+[forge-memory](https://github.com/ekelhaft-tools/forge-memory) is a provider
+with a plugin command, `forge memory`. It delivers notes that earlier work left
+about the files of a task, from Git repositories of your own.
 
 ### Secret scan
 

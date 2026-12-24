@@ -269,7 +269,7 @@ forge execute SESSION --config forge.toml \
         <p>What a session commits travels with its branch. FORGE therefore scans submitted changes, session files and notes before it records them, without any setup. A finding stops the command. It names the place and the rule, never the text:</p>
         <div class="code doc"><div class="code-bar"><span>forge execute</span><span>refused reply</span></div><pre>the secret scan found config/dev.toml:3: github-token; remove it,
 or allow it with `forge secrets allow --task T1`</pre></div>
-        <div class="code"><pre data-copy><i># look again in the session's checkout; without T1, the whole session</i>
+        <div class="code"><pre data-copy><i># look again in the checkout of the session; without T1, the whole session</i>
 forge secrets check SESSION T1
 <i># a harmless example: copy the rule and the place, give a reason</i>
 forge secrets allow SESSION RULE PLACE --task T1 \
@@ -411,7 +411,7 @@ pairs compare only finished branches that merge cleanly; not compared: seek, wav
         <div class="code doc"><div class="code-bar"><span>~/.forge/plugins.toml</span><span>one provider</span></div><pre data-copy>[context.notes]
 command = ["/opt/forge-notes/bin/forge-notes", "context"]
 repos = ["ROOT_COMMIT"]</pre></div>
-        <div class="code"><pre data-copy><i># show this repository's root commits and what applies here</i>
+        <div class="code"><pre data-copy><i># show the root commits of this repository and what applies here</i>
 forge plugins
 <i># call each provider in scope once and show its error, if any</i>
 forge plugins --check</pre></div>
@@ -432,7 +432,26 @@ forge plugins --check</pre></div>
           <li><strong>Notes stay small.</strong> By default 8 KiB per provider and task and 16 KiB per packet. What does not fit is dropped whole and counted in the packet.</li>
           <li><strong>You can trace a bad note.</strong> Submissions and reviews record keyed fingerprints, never the contents. <code>forge plugins fingerprint note.json</code> gives you the one to search for.</li>
         </ul>
-        <p>To write a provider, read <a href="https://github.com/ekelhaft-tools/forge/blob/main/docs/usage.md#plugins">the protocol in the manual</a>: one JSON request on standard input, one JSON answer on standard output.</p>
+        <h3>Keep what earlier work learned</h3>
+        <p><a href="https://github.com/ekelhaft-tools/forge-memory">forge-memory</a> is a plugin of both kinds, from the makers of FORGE. You or your agent write a short note about a file or folder, and later tasks that own this file or one in this folder get it. There is no prebuilt binary yet, so you need Rust to build it. It is tested on macOS and Linux, not on Windows.</p>
+        <div class="code"><pre data-copy>git clone https://github.com/ekelhaft-tools/forge-memory
+cargo install --locked --path forge-memory</pre></div>
+        <p>Then run this in your project. The name <code>private</code> stays on your computer. If the project is a private fork, read <a href="https://github.com/ekelhaft-tools/forge-memory/blob/main/docs/usage.md#forks-and-markers">Forks and markers</a> first: without a marker the project it came from gets the notes too.</p>
+        <div class="code"><pre data-copy><i># create a memory and add this project to it</i>
+forge memory init private --apply
+forge memory join private --as playlists --apply
+<i># write a note and read what is there</i>
+forge memory add --kind gotcha --path src/playlist.rs \
+  --text='M3U paths are relative to the playlist file' --apply
+forge memory list</pre></div>
+        <p><code>join</code> prints the lines for <code>plugins.toml</code>. FORGE delivers the notes once you have added them. If you already have a provider called <code>notes</code>, choose another name for this one. Without <code>--apply</code>, each command that writes only shows what it would do.</p>
+        <ul class="rules">
+          <li><strong>The notes are yours.</strong> They live in a Git repository of your own below <code>~/.forge/memory</code>, never in the project. forge-memory never pushes or pulls.</li>
+          <li><strong>One memory, many projects.</strong> Each project gets only its own notes. It is recognised by its Git history, so every clone gets the same ones.</li>
+          <li><strong>Notes cannot be edited.</strong> You replace or retract one, and Git keeps the old text. FORGE's secret scan checks each note before it is written.</li>
+          <li><strong>Your agent can keep them.</strong> <code>forge memory skill claude --apply</code> teaches Claude Code when to read and write notes. Seven other agents work too.</li>
+        </ul>
+        <p>Its <a href="https://github.com/ekelhaft-tools/forge-memory#readme">README</a> leads you to the first delivered note. To write a provider of your own, read <a href="https://github.com/ekelhaft-tools/forge/blob/main/docs/usage.md#plugins">the protocol in the manual</a>: one JSON request on standard input, one JSON answer on standard output.</p>
       </section>
 
       <section class="chapter" data-reveal id="upgrade" aria-labelledby="upgrade-title">

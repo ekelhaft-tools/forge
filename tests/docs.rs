@@ -48,8 +48,9 @@ const SKILL_OMITS: &[&str] = &[
 /// Commands that the manual describes by their name alone. Any other lone word
 /// is no description: it can just as well be a field in the output.
 const MANUAL_WORDS: &[&str] = &["constitution", "pause", "resume"];
-/// The plugin in the examples of the manual and the field guide.
-const EXAMPLE_PLUGIN: &str = "hello";
+/// Plugins that the manual and the field guide show: an invented one and
+/// forge-memory.
+const PLUGINS: &[&str] = &["hello", "memory"];
 
 type Words = Vec<String>;
 
@@ -175,7 +176,7 @@ impl Cli {
                     continue;
                 }
                 let first = paths[0].is_empty();
-                if placeholder(name) || first && [EXAMPLE_PLUGIN, "help"].contains(&name) {
+                if placeholder(name) || first && (name == "help" || PLUGINS.contains(&name)) {
                     return (vec![], problems);
                 }
                 problems.push(format!("no command {name}"));

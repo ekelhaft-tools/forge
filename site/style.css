@@ -189,6 +189,8 @@ nav a[aria-current=page] { color: var(--mint) }
 .section .versus .with { color: #c9cfcd }
 .versus .with::before { content: "→"; color: var(--mint) }
 .versus .with strong { color: var(--ink, #f5f6f6); font-weight: 650 }
+.versus .with a { color: var(--mint) }
+.versus .with a:hover { text-decoration: underline }
 .motion .versus li .without span { background-size: 0 1.5px; transition: background-size .9s .45s cubic-bezier(.6, 0, .2, 1) }
 .motion .versus li.shown .without span { background-size: 100% 1.5px }
 .numbers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin-top: 56px; background: var(--edge); border: 1px solid var(--edge); border-radius: 12px; overflow: hidden }
