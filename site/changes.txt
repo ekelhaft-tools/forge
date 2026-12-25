@@ -6,6 +6,11 @@ Install: https://forge.ekelhaft.tools/ai-install.txt
 The program works as in 0.5.1, so you do not need to update from there.
 It no longer holds the names of folders on the computer that built it.
 
+The downloads now come with the licences of the third-party code in them:
+LICENSES.txt for the Rust crates and parts of the build tools,
+LICENSES-rust.html for Rust's standard library. If you pass a binary on,
+pass them on as well.
+
 forge-memory is a plugin that keeps notes about your projects, so that
 later tasks see what earlier work learned. The field guide leads from its
 installation to the first note. It is a program of its own and does not

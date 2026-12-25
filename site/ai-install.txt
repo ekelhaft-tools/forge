@@ -45,6 +45,10 @@ credentials or dispatch tasks as part of installation.
    run cargo build --locked --release there with Rust 1.95+. This may fetch
    dependencies. Use target/release/forge (forge.exe on Windows).
 
+   LICENSES.txt and LICENSES-rust.html in the release directory hold the
+   licences of the third-party code in the binaries. FORGE runs without
+   them. Whoever passes a binary on should pass them on as well.
+
 3. Use a new user-owned location such as ~/.local/bin/forge or
    %LOCALAPPDATA%\FORGE\bin\forge.exe. If occupied, choose a separate
    versioned directory. Do not overwrite any file or symlink. On Unix

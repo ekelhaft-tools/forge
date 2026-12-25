@@ -1,7 +1,8 @@
 # Local release candidate
 
 The Linux builder accepts one trusted Git archive and emits six
-executables, that source archive (gzip), its Git revision and SHA-256 sums.
+executables, the licences of the third-party code in them, that source archive
+(gzip), its Git revision and SHA-256 sums.
 The CLI has no web or Python dependency. This procedure stages files locally,
 signs the sums in a Git tag and then publishes tag and site in that order.
 
@@ -12,11 +13,11 @@ before the tag is pushed, the site is deployed and the GitHub release is created
 ## Build
 
 Use an empty private working directory on a Linux x64 host with Git, Rust,
-`cargo-zigbuild`, Zig, `file`, `gzip` and `sha256sum`. The initial matrix
-used Rust 1.100.0, cargo-zigbuild 0.23.0 and Zig 0.15.1. Provision the targets
-below in a private toolchain. Cache the locked Cargo dependencies in advance.
-Linux targets use the glibc 2.28 baseline. The Windows ARM64 target needs
-Zig's explicit `-lunwind` link argument.
+`cargo-zigbuild`, Zig, Python 3.11+, `file`, `gzip` and `sha256sum`. The
+initial matrix used Rust 1.100.0, cargo-zigbuild 0.23.0 and Zig 0.15.1.
+Provision the targets below in a private toolchain. Cache the locked Cargo
+dependencies in advance. Linux targets use the glibc 2.28 baseline. The Windows
+ARM64 target needs Zig's explicit `-lunwind` link argument.
 
 ```sh
 # In the source checkout. Transfer this tar and tools/build-matrix.sh to the builder.
@@ -43,6 +44,20 @@ bash build-matrix.sh "$PWD/forge.tar"
 ```
 
 The output directory must be new. A partial build has no checksum manifest.
+
+Many licences ask for their text beside a binary, so the build adds two files:
+
+- `LICENSES.txt` lists FORGE and every crate that Cargo links for one of the
+  targets, with the text of each licence. `tools/licenses.py` reads them from
+  Cargo's cache. It adds the licences of what Zig links: its runtime library,
+  LLVM's libunwind and the mingw-w64 runtime of the Windows files.
+- `LICENSES-rust.html` is the notice that Rust ships for its standard library.
+
+The build fails if a crate has no licence file or one of the other files is
+missing. Never leave a crate out to get past that: ask the owner how to add its
+licence. `SHA256SUMS`, both guides and the signed tag list the two files, and
+the site links them next to the downloads.
+
 Check the source revision against your checkout, then copy `matrix/` back.
 Run `python3 tools/smoke.py PATH_TO_BINARY [PATH_TO_STAGED_UPDATE_TXT]` on
 each available target. This uses an isolated project and home to check Git,

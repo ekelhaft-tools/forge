@@ -29,6 +29,7 @@ export CARGO_ENCODED_RUSTFLAGS=$remap
 
 build() {
   local triple=$1 name=$2 ext=''
+  targets+=("${triple%%.*}")
   [[ $name != *.exe ]] || ext=.exe
   echo "Building $triple"
   cargo zigbuild --locked --offline --release --bin forge --target "$triple" \
@@ -50,7 +51,7 @@ build() {
   fi
 }
 
-failed=0
+failed=0 targets=()
 build x86_64-unknown-linux-gnu.2.28 forge-linux-x64 || failed=1
 build aarch64-unknown-linux-gnu.2.28 forge-linux-arm64 || failed=1
 build aarch64-apple-darwin forge-macos-arm64 || failed=1
@@ -60,5 +61,12 @@ build x86_64-pc-windows-gnu forge-windows-x64.exe || failed=1
 export CARGO_ENCODED_RUSTFLAGS=$remap$'\x1f'-Clink-arg=-lunwind
 build aarch64-pc-windows-gnullvm forge-windows-arm64.exe || failed=1
 (( failed == 0 )) || exit 1
+# The binaries also hold Rust's standard library and parts of Zig's toolchain;
+# the C runtime of the Windows files is mingw-w64.
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$FORGE_OUT/LICENSES-rust.html"
+zig=$(zig env | sed -n 's/.*lib_dir"\{0,1\} *[=:] *"\(.*\)".*/\1/p')
+python3 tools/licenses.py "${targets[@]}" --add "Zig's runtime library=$zig/../LICENSE" \
+  --add "LLVM's libunwind=$zig/libunwind/LICENSE.TXT" \
+  --add "mingw-w64's runtime=$zig/libc/mingw/COPYING" > "$FORGE_OUT/LICENSES.txt"
 cd "$FORGE_OUT"
-sha256sum REVISION forge-* > SHA256SUMS
+sha256sum REVISION LICENSES* forge-* > SHA256SUMS

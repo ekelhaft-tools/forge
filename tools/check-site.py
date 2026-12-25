@@ -41,7 +41,7 @@ def check(browser, url, output):
     guide = page.request.get(url + "ai-install.txt")
     assert guide.ok and guide.headers["content-type"].startswith("text/plain")
     hashes = dict(re.findall(r"^([0-9a-f]{64})  (\S+)$", guide.text(), re.M))
-    assert len(hashes) == 8 and "{{" not in guide.text()
+    assert len(hashes) == 10 and "{{" not in guide.text()
     version = guide.text().splitlines()[0].split(" — ")[0]
     revision = guide.text().splitlines()[1]
     for name in ("changes.txt", "update.txt"):
@@ -55,7 +55,7 @@ def check(browser, url, output):
         if name == "update.txt":
             assert hashes == dict(re.findall(r"^([0-9a-f]{64})  (\S+)$", body, re.M))
     downloads = page.locator("a[download]").evaluate_all("links => links.map(a => a.href)")
-    assert len(set(downloads)) == 8
+    assert len(set(downloads)) == 10
     for path in downloads:
         assert path.startswith(url + "releases/")
         response = page.request.get(path)
@@ -87,7 +87,7 @@ def check(browser, url, output):
     check_docs(page, url, output)
     check_print(browser, url)
     assert not errors, errors
-    print("6 viewports, clipboard + fallback, the demo session, 3 agent guides, 8 downloads,"
+    print("6 viewports, clipboard + fallback, the demo session, 3 agent guides, 10 downloads,"
           " licences, security.txt, 3 legal pages, the field guide and print OK")
 
 

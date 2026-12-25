@@ -35,6 +35,8 @@ STATIC = (
 )
 # Repository file -> served path. Served as .txt so browsers show text.
 LICENSES = {"LICENSE-MIT": "LICENSE-MIT.txt", "LICENSE-APACHE": "LICENSE-APACHE.txt"}
+# In the matrix: the licences of the third-party code in the binaries.
+PARTS = ("LICENSES.txt", "LICENSES-rust.html")
 
 
 def machine(data, platform):
@@ -51,7 +53,7 @@ def machine(data, platform):
 
 def verify(matrix):
     """Check the matrix against itself and the checkout. Return the release."""
-    files = {"REVISION": None, "forge-source.tar.gz": None}
+    files = {name: None for name in ("REVISION", "forge-source.tar.gz", *PARTS)}
     for platform, codes in MACHINES.items():
         for arch, code in zip(("x64", "arm64"), codes, strict=True):
             suffix = ".exe" if platform == "windows" else ""
@@ -151,7 +153,7 @@ def stage(matrix, dest, skip_tag=False):
         shutil.copyfile(SITE / name, dest / name)
     for name, served in LICENSES.items():
         shutil.copyfile(REPO / name, dest / served)
-    print(f"Verified FORGE {version} · {revision} · 6 targets + source"
+    print(f"Verified FORGE {version} · {revision} · 6 targets + source + licences"
           + ("" if skip_tag else f" · signed tag v{version}"))
 
 

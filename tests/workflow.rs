@@ -174,7 +174,10 @@ fn offline_update_check_uses_numeric_versions_and_exact_target_hashes() {
     // Independent SHA-256 vectors for "abc" and the revision plus newline.
     let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     let revision_hash = "0e4f6f5ffe8ab285266465bd48989e24fae411b9a759de839aee5dcab192beb7";
-    let mut table = format!("{revision_hash}  REVISION\n{hash}  forge-source.tar.gz");
+    let mut table = format!("{revision_hash}  REVISION");
+    for name in ["LICENSES-rust.html", "LICENSES.txt", "forge-source.tar.gz"] {
+        table.push_str(&format!("\n{hash}  {name}"));
+    }
     for os in ["linux", "macos", "windows"] {
         for arch in ["arm64", "x64"] {
             let ext = if os == "windows" { ".exe" } else { "" };
