@@ -55,17 +55,20 @@ pub struct Constitution {
 impl Constitution {
     pub fn parse(raw: &str) -> Result<Self> {
         let mut articles: Vec<Article> = vec![];
-        let mut body: Vec<&str> = vec![];
+        // Each line with whether it belongs to a code block.
+        let mut body: Vec<(&str, bool)> = vec![];
         let mut fence = None;
-        let finish = |articles: &mut Vec<Article>, body: &mut Vec<&str>| -> Result<()> {
+        let finish = |articles: &mut Vec<Article>, body: &mut Vec<(&str, bool)>| -> Result<()> {
             let Some(article) = articles.last_mut() else {
                 body.clear();
                 return Ok(());
             };
             let mut applies = None;
             let mut text = vec![];
-            for line in body.drain(..) {
-                if let Some(value) = line.strip_prefix("- **Applies to**:") {
+            for (line, code) in body.drain(..) {
+                if let Some(value) = line.strip_prefix("- **Applies to**:")
+                    && !code
+                {
                     if applies.is_some() {
                         return Err(format!("{}: more than one Applies to line", article.id));
                     }
@@ -81,11 +84,11 @@ impl Constitution {
         for line in raw.lines() {
             let line = line.trim_end();
             if legacy::fenced(line, &mut fence) {
-                body.push(line);
+                body.push((line, true));
                 continue;
             }
             let Some(heading) = line.strip_prefix("## ") else {
-                body.push(line);
+                body.push((line, false));
                 continue;
             };
             finish(&mut articles, &mut body)?;
@@ -190,7 +193,8 @@ pub fn answer(raw: &str) -> Result<Verdict> {
         "exception" => Verdict::Exception,
         _ => {
             return Err(format!(
-                "expected complies, not applicable or exception, found {verdict:?}"
+                "expected complies, not applicable or exception, then \" — \" and a note, \
+                 found {verdict:?}"
             ));
         }
     };
@@ -391,6 +395,17 @@ mod tests {
     }
 
     #[test]
+    fn a_scope_in_a_code_block_is_only_text() {
+        let raw = "## C1: Scopes\n\nWrite them so:\n\n```md\n- **Applies to**: `docs`\n```\n";
+        let c = Constitution::parse(raw).unwrap();
+        assert!(c.articles[0].applies.is_empty());
+        assert!(c.articles[0].text.contains("- **Applies to**: `docs`"));
+        // It does not compete with the real one either.
+        let c = Constitution::parse(&format!("{raw}\n- **Applies to**: `src`\n")).unwrap();
+        assert_eq!(c.articles[0].applies, ["src"]);
+    }
+
+    #[test]
     fn answers_need_a_verdict_and_a_reason() {
         assert_eq!(answer("complies").unwrap(), Verdict::Complies);
         assert_eq!(answer("Complies — T2 adds it").unwrap(), Verdict::Complies);
@@ -402,6 +417,9 @@ mod tests {
         assert!(answer("exception").is_err());
         assert!(answer("not applicable —  ").is_err());
         assert!(answer("maybe — later").is_err());
+        // A hyphen in place of the dash is the likely cause.
+        let error = answer("exception - spike").unwrap_err();
+        assert!(error.contains("then \" — \" and a note"), "{error}");
     }
 
     #[test]

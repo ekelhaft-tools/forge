@@ -64,7 +64,7 @@ pub(super) fn baseline(raw: &str) -> Result<&str> {
         .ok_or("no recorded execution baseline")?
         .trim()
         .trim_matches('`');
-    git::oid(base)?;
+    git::recorded_oid(base)?;
     if bases.next().is_some() {
         return Err("ambiguous execution baseline".into());
     }
@@ -102,11 +102,7 @@ pub fn abort(repo: &Repo, c: &crate::Control, json: bool) -> Result<()> {
     let phase = if status.is_some() {
         "executing"
     } else if let Some(v) = read(&dir, "validation.md")? {
-        if v.contains("**errors**") {
-            "invalid"
-        } else {
-            "validated"
-        }
+        super::verdict_phase(&v)
     } else if plan.is_some() {
         "planned"
     } else if read(&dir, "research.md")?.is_some() {

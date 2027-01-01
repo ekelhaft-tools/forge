@@ -797,6 +797,11 @@ fn a_task_is_scanned_from_its_claim_in_its_own_checkout() {
             .contains("dispatcher")
     );
     assert!(env.error(&["check", "other"], "").contains("dispatcher"));
+
+    // A deleted checkout has no changes left, while the commits still count.
+    fs::remove_dir_all(&task).unwrap();
+    let place = format!("{revision}:README.md:1");
+    assert_eq!(env.session(&["T1"]), found(&[(&place, "github-token")]));
 }
 
 impl Env {

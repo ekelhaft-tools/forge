@@ -286,6 +286,11 @@ fn analytics_reports_sums_shares_tasks_and_models() {
         usage["shares"],
         json!({"records":1,"input":"15.4","output":"3.1","cache_read":"76.9","cache_write":"4.6"})
     );
+    let shown = text(&d, &["analytics", "demo"]);
+    assert!(
+        shown.contains("input: 1500 (3 reports, 15.4 % of 1 complete)"),
+        "{shown}"
+    );
     assert_eq!(usage["top"]["cache_write"].as_array().unwrap().len(), 1);
     let task = &usage["tasks"]["cache_read"][0];
     assert_eq!(task["task"], "T1");

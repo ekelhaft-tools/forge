@@ -474,6 +474,8 @@ fn assigned(text: &[u8], at: usize) -> Option<Range<usize>> {
     let at = blanks(text, closed);
     let rest = &text[at..];
     let len = match rest {
+        // A comparison such as `password==$1` assigns nothing.
+        [b'=', b'=', ..] => return None,
         [b':' | b'?', b'=', ..] | [b'=', b'>', ..] => 2,
         [b':' | b'=', ..] => 1,
         _ => return None,
@@ -503,17 +505,21 @@ fn assigned(text: &[u8], at: usize) -> Option<Range<usize>> {
 /// Whether text between `:` and `=` reads like a type, such as
 /// `&'static str`, `dict[str, str]` or `str | None`, and not like prose.
 fn is_type(text: &[u8]) -> bool {
-    let mut depth = 0;
+    let mut depth = 0u32;
     let mut outer = String::new();
     for c in text {
         match c {
             b'<' | b'[' => depth += 1,
-            b'>' | b']' => depth -= 1,
+            b'>' | b']' => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
             _ if depth == 0 => outer.push(char::from(*c)),
             _ => {}
         }
     }
-    !outer.contains(',')
+    depth == 0
+        && !outer.contains(',')
         && outer.split('|').all(|kind| {
             let mut words = kind.split_whitespace().rev();
             words.next();
@@ -920,6 +926,11 @@ mod tests {
             format!("password = {}", body(MIXED, 15)),
             format!("password = {}", body(MIXED, 257)),
             format!("password == {value}"),
+            format!("password=={value}"),
+            format!("if password=='{value}'"),
+            format!("token: ]str[ = '{value}'"),
+            format!("token: dict[str = '{value}'"),
+            format!("token: str> = '{value}'"),
             format!("password {value}"),
             format!("auth: ok, sha256={digest}"),
             format!("auth: ok sha256={digest}"),

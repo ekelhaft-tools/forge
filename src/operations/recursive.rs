@@ -34,7 +34,7 @@ pub(super) fn run(
     let root = root.or_else(|| git::branch_session(&repo.branch).map(|p| p.0.to_owned()));
     let order = graph.order(root.as_deref())?;
     let mut blocked = BTreeMap::new();
-    let mut selected = Vec::<Task>::new();
+    let mut selected = Vec::<(String, Task)>::new();
     let mut waves = vec![];
     let mut actions = vec![];
     for (name, _) in &order {
@@ -63,6 +63,7 @@ pub(super) fn run(
         if state.phase() == "complete" {
             let ready = view
                 .check_dispatcher()
+                .map_err(String::from)
                 .and_then(|_| graph.require_committed(state, &node.head))
                 .and_then(|_| {
                     if view.blockers.is_empty() {
@@ -119,7 +120,7 @@ pub(super) fn run(
         }
         if !tasks.is_empty() {
             let ids: Vec<_> = tasks.iter().map(|t| t.id.clone()).collect();
-            selected.extend(tasks.into_iter().cloned());
+            selected.extend(tasks.into_iter().map(|t| (name.clone(), t.clone())));
             waves.push((view, ids));
         }
     }
@@ -141,7 +142,7 @@ pub(super) fn run(
         let mut packets = vec![];
         let mut budget = 0;
         let offered = rows.len();
-        for (mut row, task) in rows.into_iter().zip(selected) {
+        for (mut row, (_, task)) in rows.into_iter().zip(selected) {
             let name = row["session"].as_str().ok_or("missing session")?.to_owned();
             row["action"] = json!("dispatch");
             row["task"] = json!(task);

@@ -381,3 +381,26 @@ fn annotated_legacy_scope_is_reported_as_inexact() {
         "{text}"
     );
 }
+
+#[test]
+fn tasks_that_wait_for_a_delegated_one_do_not_overlap_with_its_session() {
+    let repo = TestRepo::new();
+    repo.run(&["init", "demo"]);
+    let raw = plan(&[
+        ("T1", &["a"]),
+        ("T2", &["a"]),
+        ("T3", &["a"]),
+        ("T4", &["a"]),
+    ])
+    .replacen("depends = []", "depends = [ ]", 1)
+    .replacen("depends = []", "depends = [\"T1\"]", 1)
+    .replacen("depends = []", "depends = [\"T2\"]", 1);
+    fs::write(repo.dir().join("plan.toml"), raw).unwrap();
+    repo.publish();
+    let child = repo.delegate(&repo.root, "demo", "child");
+    repo.delegate(&child, "child", "leaf");
+    // T2 and T3 start after the child. Nothing orders T4, which could run
+    // beside it if the delegated task did not hold the path.
+    let report = repo.run(&["overlaps"]);
+    assert_eq!(pair_names(&report), ["child/T1~demo/T4", "demo/T4~leaf/T1"]);
+}

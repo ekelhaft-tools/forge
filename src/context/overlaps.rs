@@ -104,12 +104,13 @@ pub fn overlaps(
     let mut incompatible = BTreeMap::new();
     let mut unscoped = vec![];
     let mut parents = BTreeMap::new();
+    let mut followers = BTreeMap::new();
     let mut selected_tasks = BTreeSet::new();
     let mut open = vec![];
     let mut compared = 0;
     let mut summaries: Vec<Summary> = vec![];
     for (id, rev) in &refs {
-        let view = match snapshot(&repo, &mut blobs, id, rev) {
+        let mut view = match snapshot(&repo, &mut blobs, id, rev) {
             Ok(view) => view,
             Err(error) => {
                 incompatible.insert(id.clone(), error);
@@ -119,6 +120,9 @@ pub fn overlaps(
         summaries.push(view.summary.clone());
         if let Some(link) = &view.parent {
             parents.insert(id.clone(), (link.session.clone(), link.task.clone()));
+        }
+        for (task, waiting) in std::mem::take(&mut view.followers) {
+            followers.insert((id.clone(), task), waiting);
         }
         if selected.as_ref() == Some(id) {
             selected_tasks.extend(view.tasks.iter().map(|row| row.task.id.clone()));
@@ -166,7 +170,7 @@ pub fn overlaps(
             && task.as_deref().is_none_or(|name| side.task == name)
     };
 
-    let mut pairs = find_pairs(&mut open, &parents);
+    let mut pairs = find_pairs(&mut open, &parents, &followers);
     pairs.retain(|pair| involves(&pair.left) || involves(&pair.right));
     for pair in &mut pairs {
         if !involves(&pair.left) {
@@ -450,21 +454,30 @@ fn lineage(parents: &BTreeMap<String, (String, String)>, id: &str) -> BTreeSet<(
 
 /// Every cross-session pair with at least one overlapping owned path, with
 /// the lower session on the left. Same-session and lineage pairs are governed
-/// by plan validation and inherited scope, as in `Graph::check_scope`.
-fn find_pairs(open: &mut [Open], parents: &BTreeMap<String, (String, String)>) -> Vec<Pair> {
+/// by plan validation and inherited scope, as in `Graph::check_scope`. An
+/// unclaimed task that waits for a delegated one starts only after the child
+/// session is integrated, so the two cannot collide either.
+fn find_pairs(
+    open: &mut [Open],
+    parents: &BTreeMap<String, (String, String)>,
+    followers: &BTreeMap<(String, String), BTreeSet<String>>,
+) -> Vec<Pair> {
     open.sort_by(|a, b| (&a.side.session, &a.side.task).cmp(&(&b.side.session, &b.side.task)));
     let lineages: BTreeMap<&str, BTreeSet<(String, String)>> = open
         .iter()
         .map(|o| (o.side.session.as_str(), lineage(parents, &o.side.session)))
         .collect();
-    let key = |side: &Side| (side.session.clone(), side.task.clone());
+    let related = |child: &Open, other: &Open| {
+        let (session, task) = (&other.side.session, &other.side.task);
+        lineages[child.side.session.as_str()].iter().any(|link| {
+            let waits = || followers.get(link).is_some_and(|f| f.contains(task));
+            link.0 == *session && (link.1 == *task || (!other.side.reserved && waits()))
+        })
+    };
     let mut pairs = vec![];
     for (index, a) in open.iter().enumerate() {
         for b in &open[index + 1..] {
-            if a.side.session == b.side.session
-                || lineages[a.side.session.as_str()].contains(&key(&b.side))
-                || lineages[b.side.session.as_str()].contains(&key(&a.side))
-            {
+            if a.side.session == b.side.session || related(a, b) || related(b, a) {
                 continue;
             }
             let paths: Vec<_> = a

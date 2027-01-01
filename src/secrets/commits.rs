@@ -41,19 +41,18 @@ impl<'a> Scan<'a> {
         })
     }
 
-    /// What a session adds in its dispatcher checkout: every commit since its
-    /// approved base, else since it began, and the uncommitted changes.
+    /// The commits a session adds in its dispatcher checkout: since its
+    /// approved base, else since it began.
     pub fn session(&mut self, repo: &Repo, id: &str, approved: Option<&str>) -> Result<()> {
         let dir = session::prefix(id);
         let head = repo.rev("HEAD")?;
         if let Some(base) = approved {
             // The base can be later than the first artifacts of the session.
             self.history(&["--full-history", base, "--", &dir])?;
-            self.commits(Some(base), &head)?;
+            self.commits(Some(base), &head)
         } else {
-            self.commits(began(repo, &dir, &head)?.as_deref(), &head)?;
+            self.commits(began(repo, &dir, &head)?.as_deref(), &head)
         }
-        self.uncommitted(repo, Some(&dir))
     }
 
     /// Every commit from `base`, which is left out, to `head`. Without a

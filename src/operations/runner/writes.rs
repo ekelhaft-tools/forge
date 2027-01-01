@@ -37,7 +37,7 @@ fn commit(repo: &Repo, head: &str, paths: &[String], message: &str, metadata: bo
     args.extend(paths.iter().map(String::as_str));
     repo.run(&args)
         .map_err(|e| format!("{e}; inspect the checkout before resuming"))?;
-    repo.clean()
+    Ok(repo.clean()?)
 }
 
 fn draft(repo: &Repo, id: &str, head: &str) -> Result<()> {

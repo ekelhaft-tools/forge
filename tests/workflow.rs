@@ -58,7 +58,12 @@ impl TestRepo {
     }
 
     fn invoke(&self, args: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_forge"))
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_forge"));
+        command
             .current_dir(&self.root)
             .env("HOME", self.root.with_file_name("test-home"))
             .env("XDG_CONFIG_HOME", self.root.with_file_name("test-xdg"))
@@ -69,9 +74,8 @@ impl TestRepo {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .arg("--json")
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        command
     }
 
     fn call(&self, args: &[&str], success: bool) -> Value {
@@ -2113,4 +2117,123 @@ verify=["checks"]
         "github:org/repo#42/C1"
     );
     assert_eq!(repo.run(&["analytics"])["native"]["longest_chain"], 2);
+}
+
+#[test]
+fn a_bare_repository_keeps_its_first_checkout_as_the_primary() {
+    let origin = TestRepo::new();
+    let bare = origin.root.with_file_name("bare.git");
+    git(
+        &origin.root,
+        &["clone", "-q", "--bare", ".", bare.to_str().unwrap()],
+    );
+    // Git lists linked checkouts by path: this one comes after FORGE's own
+    // below `test-home` and after `another`.
+    let root = origin.root.with_file_name("work");
+    git(
+        &bare,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            root.to_str().unwrap(),
+            "forge/demo/session",
+        ],
+    );
+    let repo = TestRepo {
+        root,
+        _tmp: origin._tmp,
+    };
+    fs::create_dir_all(repo.dir()).unwrap();
+    let task = |id: &str| {
+        format!(
+            "[[task]]\nid = \"{id}\"\ntitle = \"{id}\"\nkind = \"docs\"\nowns = [\"{id}\"]\ndepends = []\nverify = [\"docs\"]\n"
+        )
+    };
+    fs::write(
+        repo.dir().join("plan.toml"),
+        format!("version = 1\ntitle = \"P\"\n{}{}", task("T1"), task("T2")),
+    )
+    .unwrap();
+    repo.publish();
+    for id in ["T1", "T2"] {
+        repo.run(&["claim", "demo", id, "--by", "author"]);
+        commit(&repo.root);
+        repo.run(&["worktree", "demo", id]);
+        let doctor = repo.run(&["doctor"]);
+        assert_eq!(doctor["ok"], true, "{doctor}");
+        assert_eq!(
+            doctor["repository"]["primary"],
+            repo.root.to_str().unwrap(),
+            "{doctor}"
+        );
+        if id == "T1" {
+            let another = repo.root.with_file_name("another");
+            let path = another.to_str().unwrap();
+            git(&bare, &["worktree", "add", "-q", "--detach", path]);
+        }
+    }
+}
+
+#[test]
+fn split_to_an_explicit_path_needs_no_namespace() {
+    let repo = TestRepo::new();
+    repo.run(&["init", "demo"]);
+    repo.publish();
+    // Something else occupies the place for managed checkouts.
+    let root = repo.run(&["doctor"])["repository"]["root"].clone();
+    fs::create_dir_all(Path::new(root.as_str().unwrap()).join("other")).unwrap();
+    let split = ["task", "split", "demo", "T1", "--into", "child"];
+    repo.fails(&split, "occupied namespace");
+    let path = repo.root.with_file_name("child");
+    let to = ["--worktree", path.to_str().unwrap()];
+    let apply = ["--by", "author", "--apply"];
+    repo.run(&[&split[..], &to, &apply].concat());
+    assert!(path.join(".forge/sessions/child/plan.toml").is_file());
+}
+
+#[test]
+fn a_file_that_a_crash_left_between_the_events_is_no_event() {
+    let repo = TestRepo::new();
+    repo.run(&["init", "demo"]);
+    repo.publish();
+    let before = repo.run(&["next"]);
+    fs::write(repo.dir().join("events/.forge-a1b2c3.tmp"), "{").unwrap();
+    assert_eq!(repo.run(&["status"])["phases"]["active"], 1);
+    commit(&repo.root);
+    let after = repo.run(&["next"]);
+    assert_eq!(after["action"], before["action"]);
+    assert_eq!(after["tasks"][0]["action"], "dispatch");
+    assert_eq!(repo.run(&["status"])["phases"]["active"], 1);
+}
+
+#[test]
+fn a_recursive_wave_names_the_session_of_a_conflict() {
+    let repo = TestRepo::new();
+    let base = git(&repo.root, &["rev-parse", "HEAD"]);
+    repo.run(&["init", "demo"]);
+    repo.publish();
+    let other = repo.root.with_file_name("other");
+    let add = ["worktree", "add", "-q", "-b", "forge/other/session"];
+    git(
+        &repo.root,
+        &[&add[..], &[other.to_str().unwrap(), &base]].concat(),
+    );
+    let run = |args: &[&str]| repo.run(&[&["-C", other.to_str().unwrap()], args].concat());
+    run(&["init", "other"]);
+    let digest = run(&["validate", "other"])["digest"].clone();
+    run(&["plan", "other"]);
+    let digest = digest.as_str().unwrap();
+    run(&["approve", "other", "--by", "lee", "--digest", digest]);
+    commit(&other);
+    // No session is the root, so both start from the top. Both own README.md.
+    let plain = repo.root.with_file_name("plain");
+    let add = ["worktree", "add", "-q", "--detach", plain.to_str().unwrap()];
+    git(&repo.root, &add);
+    let next = repo.run(&["-C", plain.to_str().unwrap(), "next", "--recursive"]);
+    assert_eq!(next["parallel"], serde_json::json!(["demo/T1"]));
+    assert_eq!(
+        next["blockers"]["other"],
+        "T1: conflicts with selected demo/T1"
+    );
 }

@@ -1206,3 +1206,131 @@ fn invalid_plans_get_persisted_findings_and_never_grant_a_claim() {
     );
     assert_eq!(d.run()["status"], "blocked");
 }
+
+/// A plan with one documentation task per list of paths, each in its own batch.
+fn docs_plan(name: &str, paths: &[&str]) -> String {
+    let mut tasks = String::new();
+    let mut rows = String::new();
+    for (i, path) in paths.iter().enumerate() {
+        let n = i + 1;
+        let files = path.replace(", ", "`, `");
+        tasks.push_str(&format!("### T{n}: Describe {path}\n\n- **Status**: pending\n- **Category**: docs\n- **Depends on**: none\n- **Files**: `{files}`\n\nDescribe it.\n\n"));
+        rows.push_str(&format!("| B{n} | T{n} | sequential |\n"));
+    }
+    format!(
+        "# Plan — {name}\n\n## Summary\n\nDescribe.\n\n## Tasks\n\n{tasks}## Execution batches\n\n| Batch | Tasks | Strategy |\n| --- | --- | --- |\n{rows}"
+    )
+}
+
+/// `docs_plan` with its tasks in one parallel batch.
+fn parallel_plan(name: &str, paths: &[&str]) -> String {
+    let plan = docs_plan(name, paths);
+    let ids: Vec<_> = (1..=paths.len()).map(|n| format!("T{n}")).collect();
+    let (head, _) = plan.split_once("| B1 ").unwrap();
+    format!("{head}| B1 | {} | parallel |\n", ids.join(", "))
+}
+
+#[test]
+fn a_failed_check_takes_the_slot_of_its_implementer_again() {
+    let d = Driver::new("1", None);
+    d.authorize_plan(&parallel_plan("demo", &["left", "right-a, right-b"]), false);
+    for (task, child, paths) in [
+        ("T1", "left", &["left"] as &[&str]),
+        ("T2", "right", &["right-a", "right-b"]),
+    ] {
+        let split = d.repo.run(&[
+            "task", "split", "demo", task, "--into", child, "--by", "author", "--apply",
+        ]);
+        commit(&d.repo.root);
+        let path = Path::new(split["path"].as_str().unwrap());
+        let dir = path.join(".forge/sessions").join(child);
+        for file in ["brainstorm.md", "research.md"] {
+            fs::copy(d.repo.dir().join(file), dir.join(file)).unwrap();
+        }
+        fs::write(dir.join("plan.md"), docs_plan(child, paths)).unwrap();
+        let check = d.repo.at(path, &["validate", child, "--apply"]);
+        assert_eq!(check["verdict"], "ok", "{check}");
+        commit(path);
+        d.repo.at(
+            path,
+            &[
+                "approve",
+                child,
+                "--by",
+                "owner",
+                "--base",
+                split["base"].as_str().unwrap(),
+                "--digest",
+                check["digest"].as_str().unwrap(),
+            ],
+        );
+        commit(path);
+    }
+    let names = |run: &Value| -> Vec<String> {
+        let requests = run["requests"].as_array().unwrap();
+        let name = |r: &Value| format!("{} {}/{}", r["request"], r["session"], r["task"]);
+        requests.iter().map(|r| name(r).replace('"', "")).collect()
+    };
+    let run = d.run();
+    assert_eq!(names(&run), ["implement left/T1"], "{run}");
+    // A submission leaves the slot to the other session.
+    let run = d.implement(&run["requests"][0], "left");
+    assert_eq!(names(&run), ["verify left/T1", "implement right/T1"]);
+    let run = d.implement(&run["requests"][1], "right");
+    let run = d.reply(
+        &run["requests"][0],
+        json!({"result":"verified","outcome":"fail","receipt":"test:failed"}),
+        None,
+    );
+    assert_eq!(names(&run), ["implement left/T1", "verify right/T1"]);
+    let run = d.verify_md(&run["requests"][1]);
+    let run = d.review(&run["requests"][1], "approve");
+    // Without a free slot the next task of the other session waits.
+    assert_eq!(names(&run), ["implement left/T1"], "{run}");
+    let run = d.implement(&run["requests"][0], "left again");
+    assert_eq!(names(&run), ["verify left/T1", "implement right/T2"]);
+}
+
+#[test]
+fn parallel_tasks_with_nested_paths_need_another_batch() {
+    let d = Driver::new("2", None);
+    d.draft_md(&parallel_plan("demo", &["guide", "guide/intro"]));
+    let check = d.repo.run(&["validate", "demo"]);
+    assert_eq!(check["verdict"], "errors", "{check}");
+    let findings: Vec<_> = check["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error")
+        .collect();
+    assert_eq!(findings.len(), 1, "{check}");
+    assert_eq!(findings[0]["code"], "parallel_conflict");
+    assert_eq!(findings[0]["task"], "T1, T2");
+    assert_eq!(findings[0]["file"], "guide/intro");
+    fs::write(
+        d.repo.dir().join("plan.md"),
+        docs_plan("demo", &["guide", "guide/intro"]),
+    )
+    .unwrap();
+    commit(&d.repo.root);
+    // Only the parent directory is new.
+    assert_eq!(d.repo.run(&["validate", "demo"])["verdict"], "warnings");
+}
+
+#[test]
+fn an_abort_reads_the_verdict_like_every_other_command() {
+    for (report, phase) in [
+        (
+            "# Validation\n\nVerdict: **ok**\n\nNo **errors** left.\n",
+            "validated",
+        ),
+        ("# Validation\n\nVerdict: `errors`\n", "invalid"),
+        ("# Validation\n\nStill to do.\n", "invalid"),
+    ] {
+        let d = Driver::new("1", None);
+        d.draft_md(&docs_plan("demo", &["left"]));
+        fs::write(d.repo.dir().join("validation.md"), report).unwrap();
+        let args = ["abort", "demo", "--by", "owner", "--reason", "stop"];
+        assert_eq!(d.repo.run(&args)["previous_phase"], phase, "{report}");
+    }
+}

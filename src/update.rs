@@ -13,10 +13,12 @@ use std::{
 pub enum Command {
     /// Compare the running binary and an optional candidate with update.txt.
     Check {
-        /// Local copy of the trusted HTTPS release guide.
+        /// Local copy of the trusted HTTPS release guide. A relative path
+        /// starts at the directory given by -C.
         #[arg(long)]
         guide: PathBuf,
-        /// Download with its original release filename.
+        /// Download with its original release filename. A relative path
+        /// starts at the directory given by -C.
         #[arg(long)]
         candidate: Option<PathBuf>,
     },
@@ -138,6 +140,13 @@ fn checksum(path: &Path) -> Result<String> {
     digest().map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The running binary can be a symbolic link, as package managers and
+/// `~/.local/bin` set one up. Hash the file behind it. A candidate stays
+/// strict: a download is a regular file.
+fn installed_checksum(path: &Path) -> Result<String> {
+    checksum(&git::canonical(path)?)
+}
+
 pub fn run(dir: &Path, cmd: Command, json: bool) -> Result<()> {
     let Command::Check { guide, candidate } = cmd;
     let raw = session::read(&dir.join(guide), 64 * 1024)?;
@@ -157,7 +166,7 @@ pub fn run(dir: &Path, cmd: Command, json: bool) -> Result<()> {
         .get(name.as_str())
         .ok_or_else(|| format!("missing SHA-256 for {name}"))?;
     let path = env::current_exe().map_err(|e| e.to_string())?;
-    let actual = checksum(&path)?;
+    let actual = installed_checksum(&path)?;
     let matches = actual == *expected;
     let status = match (available == current, matches) {
         (true, true) => "current",
@@ -195,4 +204,22 @@ pub fn run(dir: &Path, cmd: Command, json: bool) -> Result<()> {
         text,
     );
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_linked_binary_is_hashed_but_a_linked_candidate_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("forge-1.0");
+        let link = dir.path().join("forge");
+        fs::write(&file, "binary").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let expected = format!("{:x}", Sha256::digest("binary"));
+        assert_eq!(installed_checksum(&link).unwrap(), expected);
+        assert_eq!(installed_checksum(&file).unwrap(), expected);
+        assert!(checksum(&link).unwrap_err().contains("regular file"));
+    }
 }

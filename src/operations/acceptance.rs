@@ -47,7 +47,8 @@ impl Snapshot<'_> {
         }
         self.graph.check_parents(self.repo, &n.state, rev)?;
         session::require_gates(self.repo, &n.state, rev)?;
-        let files = prove(self.repo, &self.state, task, &n.state, rev, 1)?;
+        let mut blobs = Blobs::open(&self.repo.root)?;
+        let files = prove(self.repo, &mut blobs, &self.state, task, &n.state, rev, 1)?;
         let tip = n.state.last.as_ref().ok_or("missing child event tip")?;
         let already = self.repo.ancestor(rev, &self.head).is_ok();
         let tree = if already {
@@ -122,6 +123,7 @@ impl Snapshot<'_> {
 
 fn prove(
     repo: &Repo,
+    blobs: &mut Blobs,
     parent: &State,
     task: &Task,
     state: &State,
@@ -160,21 +162,20 @@ fn prove(
         repo.ancestor(integrated, rev)?;
         let files = if let Some(name) = &p.child {
             let proof = p.accepted.as_ref().ok_or("missing child acceptance")?;
-            let mut blobs = Blobs::open(&repo.root)?;
             let raw = blobs.read(
                 submitted,
                 &format!("{}/plan.toml", session::prefix(name)),
                 PLAN_LIMIT,
             )?;
             let nested = match raw {
-                Some(raw) => session::committed(repo, &mut blobs, name, submitted, &raw)?,
-                None => crate::workflow::committed(repo, &mut blobs, name, submitted)?
+                Some(raw) => session::committed(repo, blobs, name, submitted, &raw)?,
+                None => crate::workflow::committed(repo, blobs, name, submitted)?
                     .ok_or("missing pinned child plan")?,
             };
             if nested.digest != proof.digest || nested.last.as_ref() != Some(&proof.tip) {
                 return Err("child proof mismatch".into());
             }
-            prove(repo, state, sub, &nested, submitted, depth + 1)?
+            prove(repo, blobs, state, sub, &nested, submitted, depth + 1)?
         } else {
             if p.reviewer.is_none() || !p.missing(sub).is_empty() {
                 return Err(format!("{}: missing review or required evidence", sub.id));
@@ -203,12 +204,11 @@ fn prove(
         repo.integrated(submitted, &paths, rev)?;
     }
     let files = repo.changed(&link.base, rev)?;
-    let mut blobs = Blobs::open(&repo.root)?;
     for path in &files {
         if path == &format!("{prefix}/plan.toml")
             || path.starts_with(&format!("{prefix}/events/"))
             || (state.workflow.is_some() && crate::workflow::metadata(&prefix, path))
-            || crate::workflow::pinned_attachment(&mut blobs, state, rev, path)?
+            || crate::workflow::pinned_attachment(blobs, state, rev, path)?
         {
             continue;
         }

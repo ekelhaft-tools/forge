@@ -24,8 +24,10 @@ use std::{
     ffi::OsString,
     fmt, fs,
     io::{ErrorKind as IoErrorKind, Read, Seek, SeekFrom, Write},
+    panic::resume_unwind,
     path::{Path, PathBuf},
     process::{Child, Command, ExitCode, ExitStatus, Stdio},
+    sync::Mutex,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -70,6 +72,8 @@ const CONTEXT_LIMIT: usize = 8 * 1024;
 /// Provider names a replayed session keeps totals for; histories come from
 /// untrusted repositories, so the ledger stays small whatever they hold.
 const PROVIDER_LIMIT: usize = 256;
+/// Most providers that run at the same time.
+const CALLS: usize = 8;
 const POLL: Duration = Duration::from_millis(10);
 /// How long a killed provider's stderr may take to close, for the message.
 const GRACE: Duration = Duration::from_millis(50);
@@ -612,18 +616,47 @@ enum Stop {
     Lost(String),
 }
 
+/// Held while a provider starts. Without an atomic way to create its pipes,
+/// as on macOS, a provider that starts at the same moment could inherit them
+/// and keep them open until it ends.
+static STARTING: Mutex<()> = Mutex::new(());
+
 fn spawn(provider: &Provider, request: &Request) -> Result<Child> {
     let mut input = tempfile::tempfile().map_err(|e| e.to_string())?;
     writeln!(input, "{}", request.body())
         .and_then(|()| input.rewind())
         .map_err(|e| e.to_string())?;
-    command(Path::new(&provider.program), Path::new(&request.repo))?
+    let mut command = command(Path::new(&provider.program), Path::new(&request.repo))?;
+    command
         .args(&provider.args)
         .stdin(input)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())
+        .stderr(Stdio::piped());
+    let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    command.spawn().map_err(|e| e.to_string())
+}
+
+/// [`call`] all `providers`, up to [`CALLS`] of them at the same time. The
+/// results come in the order of `providers`.
+fn call_all<'a>(
+    providers: &[&'a Provider],
+    request: &Request,
+    scanner: &Scanner,
+) -> Vec<(&'a Provider, std::result::Result<Answer, CallError>)> {
+    let mut results = Vec::with_capacity(providers.len());
+    for group in providers.chunks(CALLS) {
+        thread::scope(|scope| {
+            let calls: Vec<_> = group
+                .iter()
+                .map(|&p| (p, scope.spawn(move || call(p, request, scanner))))
+                .collect();
+            for (provider, call) in calls {
+                let result = call.join().unwrap_or_else(|e| resume_unwind(e));
+                results.push((provider, result));
+            }
+        });
+    }
+    results
 }
 
 /// Call a provider: the request on stdin, the answer on stdout. The process
@@ -1015,8 +1048,8 @@ pub fn collect(repo: &Repo, head: &str, command: Purpose, tasks: &[TaskRef]) -> 
         tasks: tasks.to_vec(),
     };
     let mut unsaved = None;
-    for provider in &providers {
-        let result = call(provider, &request, &scanner);
+    let called: Vec<&Provider> = providers.iter().collect();
+    for (provider, result) in call_all(&called, &request, &scanner) {
         if let Err(e) = record(&provider.name, result.as_ref().err()) {
             unsaved.get_or_insert(e);
         }
@@ -2039,8 +2072,7 @@ fn run_checks(repo: &Repo, roots: &[String], json: bool) -> Result<bool> {
                 head: repo.rev("HEAD")?,
                 tasks: vec![],
             };
-            for provider in scoped {
-                let result = call(provider, &request, &scanner);
+            for (provider, result) in call_all(&scoped, &request, &scanner) {
                 if let Err(e) = record(&provider.name, result.as_ref().err()) {
                     status_error.get_or_insert(e);
                 }

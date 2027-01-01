@@ -5,7 +5,7 @@ mod runner;
 use crate::{
     Command, Result,
     events::{Action, State},
-    git::{self, Blobs, PLAN_LIMIT, Repo, Worktree},
+    git::{self, Blobs, PLAN_LIMIT, Repo, Unclean, Worktree},
     graph::Graph,
     model::{self, Task},
     placement::{self, Placement},
@@ -73,7 +73,7 @@ pub fn run(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
             issues.push(e.clone());
         }
         if let Err(e) = repo.clean() {
-            issues.push(e);
+            issues.push(e.into());
         }
         let mut dispatcher = None;
         if let Some(name) = id {
@@ -82,7 +82,8 @@ pub fn run(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
                 .iter()
                 .find(|t| t.session.as_deref() == Some(name) && t.role == "session");
             if let Some(tree) = dispatcher {
-                if let Err(e) = placement::registered(repo, tree).and_then(|d| d.clean()) {
+                let clean = placement::registered(repo, tree).and_then(|d| Ok(d.clean()?));
+                if let Err(e) = clean {
                     issues.push(e);
                 }
             } else {
@@ -231,6 +232,50 @@ pub fn run(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
     }
 }
 
+/// What keeps a claimed task from going on as recorded. Each kind but the
+/// last has its own way out, see [`Snapshot::action`].
+#[derive(Debug)]
+enum TaskHealth {
+    Unbranched,
+    Detached,
+    Moved,
+    Dirty(PathBuf),
+    Other(String),
+}
+
+impl std::fmt::Display for TaskHealth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unbranched => f.write_str("claim without task branch"),
+            Self::Detached => f.write_str("task branch without checkout"),
+            Self::Moved => f.write_str("task branch has moved; resubmit for fresh review"),
+            Self::Dirty(root) => Unclean::Dirty(root.clone()).fmt(f),
+            Self::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<String> for TaskHealth {
+    fn from(e: String) -> Self {
+        Self::Other(e)
+    }
+}
+
+impl From<Unclean> for TaskHealth {
+    fn from(e: Unclean) -> Self {
+        match e {
+            Unclean::Dirty(root) => Self::Dirty(root),
+            Unclean::Other(e) => Self::Other(e),
+        }
+    }
+}
+
+impl From<TaskHealth> for String {
+    fn from(e: TaskHealth) -> Self {
+        e.to_string()
+    }
+}
+
 struct Snapshot<'a> {
     repo: &'a Repo,
     graph: &'a Graph,
@@ -303,11 +348,11 @@ impl<'a> Snapshot<'a> {
         Ok(place.batch(&self.state))
     }
 
-    fn check_dispatcher(&self) -> Result<()> {
+    fn check_dispatcher(&self) -> std::result::Result<(), Unclean> {
         self.check_checkout(false)
     }
 
-    fn check_checkout(&self, executing: bool) -> Result<()> {
+    fn check_checkout(&self, executing: bool) -> std::result::Result<(), Unclean> {
         let tree = self.dispatcher().ok_or("dispatcher not checked out")?;
         if tree.revision.as_ref() != Some(&self.head) {
             return Err("dispatcher moved; refresh snapshot".into());
@@ -355,11 +400,12 @@ impl<'a> Snapshot<'a> {
 
     /// Select a maximal disjoint wave in declaration order. The same selection
     /// drives next and dispatch; a list of individually ready tasks is not a wave.
+    /// `prior` has the tasks that a recursive run selected in other sessions.
     fn select(
         &self,
         only: Option<&str>,
         limit: usize,
-        prior: &[Task],
+        prior: &[(String, Task)],
     ) -> (Vec<&Task>, BTreeMap<String, String>) {
         let mut selected: Vec<&Task> = Vec::new();
         let mut waiting = BTreeMap::new();
@@ -373,11 +419,12 @@ impl<'a> Snapshot<'a> {
                 if self.heads.contains_key(&task.id) || self.checkout(&task.id).is_some() {
                     return Err("existing task branch or checkout; reconcile first".into());
                 }
-                if let Some(other) = prior
-                    .iter()
-                    .chain(selected.iter().copied())
-                    .find(|o| task.conflicts(o).is_some())
+                if let Some((session, other)) =
+                    prior.iter().find(|(_, o)| task.conflicts(o).is_some())
                 {
+                    return Err(format!("conflicts with selected {session}/{}", other.id));
+                }
+                if let Some(other) = selected.iter().find(|o| task.conflicts(o).is_some()) {
                     return Err(format!("conflicts with selected {}", other.id));
                 }
                 if selected.len() >= limit {
@@ -403,22 +450,22 @@ impl<'a> Snapshot<'a> {
         (selected, waiting)
     }
 
-    fn task_health(&self, task: &Task) -> Result<()> {
+    fn task_health(&self, task: &Task) -> std::result::Result<(), TaskHealth> {
         let p = self.state.progress(&task.id)?;
         if let Some(integrated) = &p.integrated {
-            return self.repo.ancestor(integrated, &self.head);
+            return Ok(self.repo.ancestor(integrated, &self.head)?);
         }
         if let Some(child) = &p.child {
             let n = self.graph.node(child)?;
             crate::graph::contract(&self.state, &n.state)?;
             if matches!(n.state.phase(), "aborted" | "paused") {
-                return Err(format!("child {child} is {}", n.state.phase()));
+                return Err(format!("child {child} is {}", n.state.phase()).into());
             }
-            return self.check_parked(task);
+            return Ok(self.check_parked(task)?);
         }
         let Some(base) = &p.base else {
             if self.heads.contains_key(&task.id) || self.checkout(&task.id).is_some() {
-                return Err("unclaimed task branch or checkout".into());
+                return Err("unclaimed task branch or checkout".to_owned().into());
             }
             return Ok(());
         };
@@ -431,12 +478,12 @@ impl<'a> Snapshot<'a> {
                 session::delta(self.repo, &self.state, &task.id, base, &revision)?;
             }
             if p.revision.as_ref().is_some_and(|r| r != &revision) {
-                return Err("task branch has moved; resubmit for fresh review".into());
+                return Err(TaskHealth::Moved);
             }
-            return self.check_dispatcher();
+            return Ok(self.check_dispatcher()?);
         }
         let Some(head) = self.heads.get(&task.id) else {
-            return Err("claim without task branch".into());
+            return Err(TaskHealth::Unbranched);
         };
         if head != base {
             self.repo.delta(base, head, task)?;
@@ -444,14 +491,14 @@ impl<'a> Snapshot<'a> {
         if let Some(tree) = self.checkout(&task.id) {
             let checkout = placement::registered(self.repo, tree)?;
             if tree.revision.as_ref() != Some(head) || checkout.rev("HEAD")? != *head {
-                return Err("task checkout and branch disagree".into());
+                return Err("task checkout and branch disagree".to_owned().into());
             }
             checkout.check_changes(Some(task))?;
         } else if p.revision.is_none() || p.changes.is_some() {
-            return Err("task branch without checkout".into());
+            return Err(TaskHealth::Detached);
         }
         if p.revision.as_ref().is_some_and(|r| r != head) {
-            return Err("task branch has moved; resubmit for fresh review".into());
+            return Err(TaskHealth::Moved);
         }
         Ok(())
     }
@@ -744,7 +791,7 @@ impl<'a> Snapshot<'a> {
         let mut findings = BTreeMap::new();
         for task in &self.state.plan.tasks {
             if let Err(e) = self.task_health(task) {
-                findings.insert(task.id.clone(), e);
+                findings.insert(task.id.clone(), e.to_string());
             }
         }
         for key in self.heads.keys() {
@@ -754,7 +801,7 @@ impl<'a> Snapshot<'a> {
         }
         let mut issues = self.blockers.clone();
         if let Err(e) = self.check_dispatcher() {
-            issues.push(e);
+            issues.push(e.into());
         }
         let ok = issues.is_empty() && findings.is_empty();
         let mut text = issues.join("\n");
@@ -785,7 +832,7 @@ impl<'a> Snapshot<'a> {
         );
         let mut issues = self.blockers.clone();
         if let Err(e) = self.check_dispatcher() {
-            issues.push(e);
+            issues.push(e.into());
         }
         for reason in &issues {
             text.push_str(&format!("\n- Blocked: {reason}"));
@@ -873,7 +920,7 @@ impl<'a> Snapshot<'a> {
         }
         if let Some(child) = &p.child {
             return Ok(match self.task_health(task) {
-                Err(e) => ("reconcile", Some(e)),
+                Err(e) => ("reconcile", Some(e.into())),
                 Ok(()) if self.graph.node(child)?.state.acceptable_child() => {
                     ("integrate", Some(format!("completed child {child}")))
                 }
@@ -882,20 +929,14 @@ impl<'a> Snapshot<'a> {
         }
         let head = self.heads.get(&task.id);
         if let Err(e) = self.task_health(task) {
-            let action = if e == "claim without task branch" && p.revision.is_none() {
-                "worktree"
-            } else if e == "task branch without checkout" {
-                "reattach"
-            } else if e.starts_with("task branch has moved") {
-                "submit"
-            } else if e.starts_with("dirty checkout")
-                && (p.revision.is_none() || p.changes.is_some())
-            {
-                "implement"
-            } else {
-                "reconcile"
+            let action = match e {
+                TaskHealth::Unbranched if p.revision.is_none() => "worktree",
+                TaskHealth::Detached => "reattach",
+                TaskHealth::Moved => "submit",
+                TaskHealth::Dirty(_) if p.revision.is_none() || p.changes.is_some() => "implement",
+                _ => "reconcile",
             };
-            return Ok((action, Some(e)));
+            return Ok((action, Some(e.into())));
         }
         if p.changes.is_some() || p.revision.is_none() {
             return Ok((
@@ -973,13 +1014,12 @@ impl<'a> Snapshot<'a> {
             _ => None,
         };
         let control = if let Some(e) = dirty {
-            let dirty = e.starts_with("dirty checkout");
-            blockers.push(e);
-            Some(if dirty {
-                "commit_or_reconcile"
-            } else {
-                "reconcile"
-            })
+            let control = match e {
+                Unclean::Dirty(_) => "commit_or_reconcile",
+                Unclean::Other(_) => "reconcile",
+            };
+            blockers.push(e.into());
+            Some(control)
         } else {
             control
         };

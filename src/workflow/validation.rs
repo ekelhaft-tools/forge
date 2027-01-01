@@ -33,13 +33,7 @@ fn project(id: &str, raw: &str, parent: Option<&str>) -> Result<Plan> {
     if !old.annotated.is_empty() || !old.notes.is_empty() {
         return Err(format!("ambiguous plan: {}", old.notes.join("; ")));
     }
-    if !raw
-        .lines()
-        .any(|l| l.trim().eq_ignore_ascii_case("## Tasks"))
-        || !raw
-            .lines()
-            .any(|l| l.trim().eq_ignore_ascii_case("## Execution batches"))
-    {
+    if !legacy::has_section(raw, "Tasks") || !legacy::has_section(raw, "Execution batches") {
         return Err("missing Tasks or Execution batches section".into());
     }
     let mut fence = None;
@@ -80,7 +74,7 @@ fn project(id: &str, raw: &str, parent: Option<&str>) -> Result<Plan> {
     if let Some(link) = &plan.parent {
         model::id(&link.session)?;
         model::id(&link.task)?;
-        crate::git::oid(&link.base)?;
+        crate::git::recorded_oid(&link.base)?;
         blake3::Hash::from_hex(&link.digest).map_err(|_| "invalid parent digest")?;
     }
     plan.validate_batches()?;
@@ -229,16 +223,24 @@ fn object(scanner: &Scanner, map: &BTreeMap<String, String>) -> String {
     let clean = |text: &str| scanner.matches(text).is_empty();
     let entry = |(name, value): (&String, &String)| {
         let plain = format!("{}:{}", json!(name), json!(value));
-        match value.split_at_checked(1) {
-            Some((first, rest)) if !clean(&plain) && clean(name) && clean(value) => {
-                let first = first.as_bytes()[0];
-                format!("{}:\"\\u00{first:02x}{rest}\"", json!(name))
+        match escaped(value) {
+            Some(escaped) if !clean(&plain) && clean(name) && clean(value) => {
+                format!("{}:{escaped}", json!(name))
             }
             _ => plain,
         }
     };
     let entries: Vec<_> = map.iter().map(entry).collect();
     format!("{{{}}}", entries.join(","))
+}
+
+/// `value` as a JSON string with its first character as an escape, which
+/// only works for an ASCII character.
+fn escaped(value: &str) -> Option<String> {
+    let (first, rest) = value.split_at_checked(1)?;
+    let rest = json!(rest).to_string();
+    let first = first.as_bytes()[0];
+    Some(format!("\"\\u00{first:02x}{}", &rest[1..]))
 }
 
 /// The review policy as one line of JSON.
@@ -338,6 +340,15 @@ fn inspect(repo: &Repo, head: &str, id: &str, docs: &Documents) -> Result<Vec<Fi
                 task: tasks.join(", "),
                 file: file.clone(),
                 message: format!("shared file in {}", batch.id),
+            });
+        }
+        for clash in batch.nested(&old.tasks) {
+            findings.push(Finding {
+                severity: "error",
+                code: "parallel_conflict",
+                task: format!("{}, {}", clash.outer.0, clash.inner.0),
+                file: clash.inner.1.into(),
+                message: format!("{clash} in {}", batch.id),
             });
         }
     }
@@ -830,4 +841,21 @@ fn check(
     }
     session::emit(json, summary, text);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_escaped_value_reads_as_the_same_value() {
+        assert_eq!(escaped("7f3a").unwrap(), r#""\u0037f3a""#);
+        for value in ["a\"b", "a\\u0041", "\"", "\\", "a\nb", "aß", "x"] {
+            let raw = escaped(value).unwrap();
+            let read: String = serde_json::from_str(&raw).unwrap();
+            assert_eq!(read, value, "{raw}");
+        }
+        assert_eq!(escaped(""), None);
+        assert_eq!(escaped("ß"), None);
+    }
 }
