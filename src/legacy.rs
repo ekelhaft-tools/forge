@@ -37,17 +37,41 @@ pub fn last_heading(source: &str) -> Option<String> {
     last.map(|(line, heading)| format!("status.md:{line} · {heading}"))
 }
 
-pub fn fenced(line: &str, fence: &mut Option<&'static str>) -> bool {
-    if let Some(marker) = *fence {
-        if line.trim() == marker {
+/// An open code block: its marker and how many of them opened it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fence {
+    marker: char,
+    width: usize,
+}
+
+/// Whether `line` belongs to a code block, its two fences included. As in
+/// Markdown, a block ends at a line of only its own marker that is at least as
+/// long as the opening one, so a longer fence can quote a shorter one.
+pub fn fenced(line: &str, fence: &mut Option<Fence>) -> bool {
+    let line = line.trim();
+    if let Some(Fence { marker, width }) = *fence {
+        if line.len() >= width && line.chars().all(|c| c == marker) {
             *fence = None;
         }
         return true;
     }
-    *fence = ["```", "~~~"]
-        .into_iter()
-        .find(|s| line.trim_start().starts_with(s));
+    *fence = ['`', '~'].into_iter().find_map(|marker| {
+        let width = line.len() - line.trim_start_matches(marker).len();
+        (width >= 3).then_some(Fence { marker, width })
+    });
     fence.is_some()
+}
+
+/// Whether `source` has the section `## name` outside code blocks.
+pub fn has_section(source: &str, name: &str) -> bool {
+    let mut fence = None;
+    source.lines().any(|line| {
+        !fenced(line, &mut fence)
+            && line
+                .trim()
+                .strip_prefix("## ")
+                .is_some_and(|title| title.eq_ignore_ascii_case(name))
+    })
 }
 
 fn field(lines: &[&str], label: &str) -> Result<String> {
@@ -296,9 +320,7 @@ pub fn parse(source: &str) -> Result<Legacy> {
     let mut batch_table = false;
     let mut issues = BTreeMap::new();
     let mut preamble = vec![];
-    let has_tasks_section = source
-        .lines()
-        .any(|line| line.trim().eq_ignore_ascii_case("## tasks"));
+    let has_tasks_section = has_section(source, "tasks");
     for line in source.lines().chain(["## End"]) {
         let line = line.trim_end();
         if !line.starts_with('|') {
@@ -428,4 +450,52 @@ pub fn parse(source: &str) -> Result<Legacy> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lines of `source` outside code blocks, and whether one stays open.
+    fn prose(source: &str) -> (Vec<&str>, bool) {
+        let mut fence = None;
+        let lines = source
+            .lines()
+            .filter(|line| !fenced(line, &mut fence))
+            .collect();
+        (lines, fence.is_some())
+    }
+
+    #[test]
+    fn a_fence_closes_at_its_own_marker_and_length() {
+        for (source, lines) in [
+            ("````md\n```sh\nx\n```\n````\nafter", vec!["after"]),
+            ("```\nx\n`````\nafter", vec!["after"]),
+            ("~~~\n```\n~~~\nafter", vec!["after"]),
+            ("  ```sh\n  x\n  ```  \nafter", vec!["after"]),
+            ("``\nprose", vec!["``", "prose"]),
+        ] {
+            assert_eq!(prose(source), (lines, false), "{source:?}");
+        }
+        for source in ["````\nx\n```", "```\nx\n~~~", "```\nx\n``` sh"] {
+            assert!(prose(source).1, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_heading_in_a_code_block_is_no_section() {
+        assert!(has_section("# P\n\n## Tasks\n", "tasks"));
+        assert!(!has_section("# P\n\n```\n## Tasks\n```\n", "tasks"));
+        assert!(!has_section("### Tasks\n", "tasks"));
+        // The example does not switch the reader to plans with that section.
+        let plan = "# P\n\n```md\n## Tasks\n```\n\n## Work\n\n### T1: One\n\n- **Status**: pending\n- **Category**: docs\n- **Files**: `a`\n- **Depends on**: none\n";
+        assert_eq!(parse(plan).unwrap().tasks.len(), 1);
+    }
+
+    #[test]
+    fn a_plan_can_quote_a_shorter_fence() {
+        let plan = "# P\n\n## Tasks\n\n### T1: One\n\n- **Status**: pending\n- **Category**: docs\n- **Files**: `a`\n- **Depends on**: none\n\n````md\n```\n### T2: Quoted\n```\n````\n";
+        let tasks = parse(plan).unwrap().tasks;
+        assert_eq!(tasks.iter().map(|t| &t.id).collect::<Vec<_>>(), ["T1"]);
+    }
 }

@@ -165,6 +165,56 @@ pub fn issue(key: &str) -> bool {
     })
 }
 
+/// Two tasks of one parallel batch where a path of the first contains a path
+/// of the second.
+pub struct Nested<'a> {
+    pub outer: (&'a str, &'a str),
+    pub inner: (&'a str, &'a str),
+}
+
+impl std::fmt::Display for Nested<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ((a, p), (b, q)) = (self.outer, self.inner);
+        write!(f, "{a} owns {p} and {b} owns {q}")
+    }
+}
+
+impl Batch {
+    /// Paths of different tasks that contain each other. `validate_batches`
+    /// refuses equal paths. It also runs on approved plans, which earlier
+    /// releases accepted with nested ones, so only new plans are held to this.
+    pub fn nested<'a>(&self, tasks: &'a [Task]) -> Vec<Nested<'a>> {
+        if self.strategy != Strategy::Parallel {
+            return vec![];
+        }
+        let owned = || {
+            tasks
+                .iter()
+                .filter(|t| self.tasks.contains(&t.id))
+                .flat_map(|t| t.owns.iter().map(|p| (t.id.as_str(), p.as_str())))
+        };
+        let mut owners = BTreeMap::<&str, Vec<&str>>::new();
+        for (task, path) in owned() {
+            owners.entry(path).or_default().push(task);
+        }
+        let mut found = vec![];
+        for (task, path) in owned() {
+            for (end, _) in path.match_indices('/') {
+                let above = &path[..end];
+                for other in owners.get(above).into_iter().flatten() {
+                    if *other != task {
+                        found.push(Nested {
+                            outer: (other, above),
+                            inner: (task, path),
+                        });
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
 impl Task {
     pub fn conflicts(&self, other: &Self) -> Option<&str> {
         self.owns
@@ -256,7 +306,7 @@ impl Plan {
         if let Some(parent) = &plan.parent {
             id(&parent.session)?;
             id(&parent.task)?;
-            crate::git::oid(&parent.base)?;
+            crate::git::recorded_oid(&parent.base)?;
             blake3::Hash::from_hex(&parent.digest).map_err(|_| "invalid parent plan digest")?;
             if parent.session == session {
                 return Err("session cannot delegate to itself".into());
@@ -266,7 +316,7 @@ impl Plan {
             let mut gates = BTreeSet::new();
             for gate in group {
                 id(&gate.session)?;
-                crate::git::oid(&gate.revision)?;
+                crate::git::recorded_oid(&gate.revision)?;
                 if let Some(task) = &gate.task {
                     id(task)?;
                 }
@@ -285,7 +335,7 @@ impl Plan {
             if !plan.supersedes.contains(&history.source) {
                 return Err("migration source must be in supersedes".into());
             }
-            crate::git::oid(&history.revision)?;
+            crate::git::recorded_oid(&history.revision)?;
             blake3::Hash::from_hex(&history.digest).map_err(|_| "invalid migration digest")?;
             for (name, status) in &history.statuses {
                 id(name)?;
@@ -384,6 +434,11 @@ impl Plan {
     /// Publication policy, deliberately separate from historical event replay.
     pub fn publication_blockers(&self) -> Vec<String> {
         let mut blockers = self.execution_blockers();
+        for batch in &self.batches {
+            for clash in batch.nested(&self.tasks) {
+                blockers.push(format!("parallel conflict in {}: {clash}", batch.id));
+            }
+        }
         // Existing TOML drafts opt into full coverage by declaring issues.
         if self.tasks.iter().any(|t| !t.issues.is_empty()) {
             for t in self.tasks.iter().filter(|t| t.issues.is_empty()) {
@@ -548,4 +603,60 @@ pub fn longest_chain(tasks: &[Task], weights: &BTreeMap<String, usize>) -> Resul
         return Err(format!("{node} is in or depends on a cycle"));
     }
     Ok(depth)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(strategy: &str, first: &str, second: &str) -> Plan {
+        let task = |id: &str, path: &str| {
+            format!(
+                "[[task]]\nid = \"{id}\"\ntitle = \"{id}\"\nkind = \"docs\"\nowns = [\"{path}\"]\ndepends = []\nverify = [\"docs\"]\n"
+            )
+        };
+        let raw = format!(
+            "version = 1\ntitle = \"P\"\n[[batch]]\nid = \"B1\"\ntasks = [\"T1\", \"T2\"]\nstrategy = \"{strategy}\"\n{}{}",
+            task("T1", first),
+            task("T2", second)
+        );
+        Plan::parse(&raw, "demo").unwrap()
+    }
+
+    #[test]
+    fn parallel_tasks_cannot_own_nested_paths() {
+        // An approved plan still reads, but a new one is not published.
+        for (first, second) in [("foo", "foo/bar"), ("foo/bar", "foo")] {
+            let blockers = plan("parallel", first, second).publication_blockers();
+            assert_eq!(blockers.len(), 1, "{blockers:?}");
+            assert!(blockers[0].starts_with("parallel conflict in B1: "));
+            assert!(blockers[0].contains("owns foo and "), "{blockers:?}");
+        }
+        for clean in [
+            plan("sequential", "foo", "foo/bar"),
+            plan("parallel", "foo", "foobar"),
+            plan("parallel", "foo/a", "foo/b"),
+        ] {
+            assert_eq!(clean.publication_blockers(), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn recorded_plans_keep_capital_letters_in_revisions() {
+        let revision = "ABCDEF0123".repeat(4);
+        assert!(
+            crate::git::oid(&revision)
+                .unwrap_err()
+                .contains("lowercase")
+        );
+        assert!(crate::git::oid(&revision.to_lowercase()).is_ok());
+        let raw = format!(
+            "version = 1\ntitle = \"P\"\n[parent]\nsession = \"up\"\ntask = \"T1\"\ndigest = \"{}\"\nbase = \"{revision}\"\n[[task]]\nid = \"T1\"\ntitle = \"T\"\nkind = \"docs\"\nowns = [\"a\"]\ndepends = []\nverify = [\"docs\"]\n",
+            "a".repeat(64)
+        );
+        assert_eq!(
+            Plan::parse(&raw, "demo").unwrap().parent.unwrap().base,
+            revision
+        );
+    }
 }

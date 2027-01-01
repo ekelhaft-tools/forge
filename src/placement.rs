@@ -132,6 +132,30 @@ pub struct Placement {
     bound: bool,
 }
 
+/// The checkout that stands for the repository. That is the main one. A bare
+/// repository has none, so a linked checkout stands in: the one its namespace
+/// already names, else the first outside FORGE's namespaces. Git lists linked
+/// checkouts by path, so the first one can change with every new checkout.
+pub fn primary<'t>(common: &Path, trees: &'t [Worktree]) -> Result<&'t Worktree> {
+    let first = trees.first().ok_or("no primary worktree")?;
+    if !first.bare {
+        return Ok(first);
+    }
+    let root = namespace_root()?;
+    let linked = || trees.iter().filter(|t| !t.bare && !t.prunable);
+    let named = namespaces(&root)?
+        .markers
+        .into_iter()
+        .filter_map(|(_, marker)| marker.ok())
+        .find(|marker| marker.common == common)
+        .and_then(|marker| linked().find(|t| Path::new(&t.path) == marker.primary));
+    // Git reports resolved paths.
+    let root = crate::git::canonical(&root).unwrap_or(root);
+    named
+        .or_else(|| linked().find(|t| !Path::new(&t.path).starts_with(&root)))
+        .ok_or_else(|| "no primary worktree: add a checkout to the bare repository".into())
+}
+
 impl Placement {
     pub fn main(&self) -> Result<Repo> {
         let primary = Repo::open(&self.primary)?;
@@ -159,18 +183,16 @@ impl Placement {
     }
 
     pub fn inspect(repo: &Repo, trees: &[Worktree]) -> Result<Self> {
-        let primary = PathBuf::from(&trees.first().ok_or("no primary worktree")?.path);
         let common = repo.common()?;
+        let tree = self::primary(&common, trees)?;
+        let primary = PathBuf::from(&tree.path);
         if !trees.iter().any(|t| Path::new(&t.path) == repo.root)
             || Repo::open(&primary)?.common()? != common
         {
             return Err("unregistered checkout or primary repository mismatch".into());
         }
         let mut blobs = Blobs::open(&primary)?;
-        let head = trees[0]
-            .revision
-            .as_deref()
-            .ok_or("missing primary revision")?;
+        let head = tree.revision.as_deref().ok_or("missing primary revision")?;
         let declared = blobs.read(head, ".forge/repo-id", 256)?;
         let readme = blobs
             .read(head, ".forge/README.md", crate::git::PLAN_LIMIT)?

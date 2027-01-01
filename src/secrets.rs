@@ -661,6 +661,7 @@ pub fn scan_session<'n>(
         scan.session(repo, id, None)?;
     }
     scan.session(repo, id, base)?;
+    scan.uncommitted(repo, Some(&session::prefix(id)))?;
     Ok(scan.report)
 }
 
@@ -679,7 +680,11 @@ pub fn scan_task(scanner: &Scanner, repo: &Repo, state: &State, task: &str) -> R
     let branch = session::branch(&state.session, task);
     scan.commits(Some(base), &repo.rev(&format!("refs/heads/{branch}"))?)?;
     let trees = repo.worktrees(&Repo::refs(&repo.root)?)?;
-    if let Some(tree) = trees.iter().find(|t| t.branch.as_deref() == Some(&branch)) {
+    // A deleted checkout is still registered, but has no changes to scan.
+    if let Some(tree) = trees
+        .iter()
+        .find(|t| t.branch.as_deref() == Some(&branch) && !t.prunable)
+    {
         scan.uncommitted(&Repo::open(Path::new(&tree.path))?, None)?;
     }
     Ok(scan.report)

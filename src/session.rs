@@ -108,6 +108,12 @@ pub fn replace(path: &Path, before: &str, after: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether [`write_new`] uses this name until a file is complete. A crash can
+/// leave one behind.
+fn unpublished(name: &str) -> bool {
+    name.starts_with(".forge-") && name.ends_with(".tmp")
+}
+
 pub(crate) fn entries(dir: &Path) -> Result<Vec<String>> {
     if !dir.try_exists().map_err(|e| e.to_string())? {
         return Ok(vec![]);
@@ -123,6 +129,7 @@ pub(crate) fn entries(dir: &Path) -> Result<Vec<String>> {
                 .map_err(|_| "invalid event name".to_string())
         })
         .collect::<Result<Vec<_>>>()?;
+    names.retain(|name| !unpublished(name));
     names.sort();
     Ok(names)
 }
@@ -136,6 +143,7 @@ pub fn event_names(repo: &Repo, rev: &str, id: &str, markdown: bool) -> Result<V
     );
     let out = repo.run(&["ls-tree", "-z", "--name-only", rev, "--", &dir, &legacy])?;
     out.split_terminator('\0')
+        .filter(|s| !s.strip_prefix(&dir).is_some_and(unpublished))
         .map(|s| {
             if s == legacy {
                 return Err("committed legacy sessions are read-only".into());
@@ -191,21 +199,22 @@ pub fn local_with_source(repo: &Repo, id: &str) -> Result<(State, String)> {
 }
 
 pub fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    // The dispatcher lock serializes writers. A reader sees the complete
-    // immutable file or no entry, never a partial JSON record.
-    let tmp = dir
-        .parent()
-        .ok_or("no parent")?
-        .join(format!(".forge-{}.tmp", std::process::id()));
-    let mut file = File::create_new(&tmp).map_err(|e| e.to_string())?;
-    let result = file
-        .write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .and_then(|_| fs::hard_link(&tmp, dir.join(name)));
-    drop(file);
-    let cleanup = fs::remove_file(tmp);
-    result.map_err(|e| format!("could not publish {name}: {e}"))?;
-    cleanup.map_err(|e| format!("{name} published, temporary file cleanup failed: {e}"))
+    // A reader sees the complete immutable file or no entry, never a partial
+    // JSON record. The temporary file is next to it, because the directory
+    // can be a mount of its own.
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".forge-").suffix(".tmp");
+    // Readable as any other new file: the umask still applies.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let failed = |e: std::io::Error| format!("could not publish {name}: {e}");
+    let mut tmp = builder.tempfile_in(dir).map_err(failed)?;
+    tmp.write_all(bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(failed)?;
+    tmp.persist_noclobber(dir.join(name))
+        .map_err(|e| failed(e.error))?;
+    Ok(())
 }
 
 pub fn lock(repo: &Repo) -> Result<File> {
@@ -1199,4 +1208,27 @@ fn perform(repo: &Repo, cmd: Command, json: bool) -> Result<()> {
         _ => return Err("unsupported command".into()),
     };
     append(repo, &mut state, action, json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_file_is_complete_readable_and_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        write_new(dir, "event", b"first").unwrap();
+        let error = write_new(dir, "event", b"second").unwrap_err();
+        assert!(error.starts_with("could not publish event: "), "{error}");
+        assert_eq!(fs::read(dir.join("event")).unwrap(), b"first");
+        // Nothing temporary is left, and the mode follows the umask.
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+        File::create(dir.join("other")).unwrap();
+        let mode = |name| dir.join(name).metadata().unwrap().permissions();
+        assert_eq!(mode("event"), mode("other"));
+        // What a crash leaves behind is no entry.
+        File::create(dir.join(".forge-a1b2c3.tmp")).unwrap();
+        assert_eq!(entries(dir).unwrap(), ["event", "other"]);
+    }
 }

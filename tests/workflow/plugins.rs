@@ -2154,3 +2154,36 @@ fn without_a_working_deny_list_no_provider_runs() {
     let row = s.handoff("T1", "implementer");
     assert_eq!(row["plugins"], json!({"notes": ["one"]}));
 }
+
+/// Each provider answers only after the other one has started.
+#[test]
+fn providers_run_at_the_same_time_and_answer_in_name_order() {
+    let s = Session::new();
+    s.d.start(TWO);
+    let waits = |name: &str, other: &str| {
+        let body = format!(
+            "cat >/dev/null\ntouch \"$0.up\"\nwhile ! [ -e \"${{0%/*}}/{other}.up\" ]; do sleep 0.02; done\nprintf '%s' '{ANSWER}'"
+        );
+        script(&s.bin, name, &body)
+    };
+    let (a, b) = (waits("a", "b"), waits("b", "a"));
+    let limit = "timeout = 10\n";
+    s.register(&(s.scoped("b", &b, limit) + &s.scoped("a", &a, limit)));
+    let (check, _) = s.forge(&["plugins", "--check"]);
+    let names: Vec<_> = check["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["name"].as_str().unwrap(), c["ok"] == true))
+        .collect();
+    assert_eq!(names, [("a", true), ("b", true)]);
+    for name in ["a.up", "b.up"] {
+        fs::remove_file(s.bin.join(name)).unwrap();
+    }
+    let (value, _) = s.execute();
+    assert_eq!(value["requests"].as_array().unwrap().len(), 2);
+    for request in value["requests"].as_array().unwrap() {
+        assert!(request["plugin_errors"].is_null(), "{request}");
+    }
+    assert!(s.bin.join("a.up").exists() && s.bin.join("b.up").exists());
+}

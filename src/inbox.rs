@@ -8,8 +8,8 @@
 //! stand, without a fetch, and probe merges never write to the repository.
 use crate::{
     Result,
-    context::{self, Row, Summary},
-    git::{Blobs, PLAN_LIMIT, Repo, Worktree},
+    context::{self, Inventory, Row, Summary},
+    git::{PLAN_LIMIT, Repo, Worktree},
     integration::{self, Probe, State},
     placement::{self, Marker},
     session, workflow,
@@ -433,14 +433,9 @@ fn dedup(targets: Vec<Target>) -> Vec<Target> {
 fn resolve(path: &Path) -> Result<(PathBuf, PathBuf)> {
     let repo = Repo::open(path)?;
     let common = repo.common()?;
-    // A bare repository lists itself first; it has no checkout to read.
-    let primary = repo
-        .worktrees(&BTreeMap::new())?
-        .iter()
-        .find(|tree| !tree.bare)
-        .map(|tree| PathBuf::from(&tree.path))
-        .ok_or("no primary worktree")?;
-    Ok((primary, common))
+    let trees = repo.worktrees(&BTreeMap::new())?;
+    let primary = placement::primary(&common, &trees)?;
+    Ok((PathBuf::from(&primary.path), common))
 }
 
 fn checkout_target(path: &Path, source: &'static str, markers: &[Marker]) -> Result<Target> {
@@ -491,15 +486,14 @@ fn namespace_target(dir: &Path, marker: Result<Marker>) -> Target {
 /// Read one repository's committed sessions and turn them into items.
 fn inspect(target: &mut Target) -> Result<Vec<Item>> {
     let checkout = target.checkout.clone().ok_or("no checkout")?;
-    let views = context::inventory(&checkout)?;
-    let repo = Repo::open(&checkout)?;
-    let refs = Repo::refs(&repo.root)?;
-    let trees = repo.worktrees(&refs)?;
-    target.remote_only = repo.remote_sessions(&refs)?.len();
+    let mut inventory = Inventory::open(&checkout)?;
+    let views = context::inventory(&mut inventory)?;
+    let Inventory { repo, refs, blobs } = &mut inventory;
+    let trees = repo.worktrees(refs)?;
+    target.remote_only = repo.remote_sessions(refs)?.len();
     // Without a target, finished branches cannot be judged: keep 0.4 behavior.
-    let mut probe = Probe::open(&repo, None).ok().flatten();
+    let mut probe = Probe::open(repo, None).ok().flatten();
     target.into = probe.as_ref().map(|p| p.name.clone());
-    let mut blobs = Blobs::open(&checkout)?;
     let epochs: BTreeMap<String, i64> = repo
         .run(&[
             "for-each-ref",
@@ -527,7 +521,7 @@ fn inspect(target: &mut Target) -> Result<Vec<Item>> {
         };
         let handed_off = s.source == "plan.md"
             && s.phase == "complete"
-            && crate::workflow::committed(&repo, &mut blobs, &s.session, &s.revision)?
+            && crate::workflow::committed(repo, blobs, &s.session, &s.revision)?
                 .and_then(|state| state.workflow)
                 .is_some_and(|contract| contract.handed_off);
         found.push(classify(s, &view.tasks, validation.as_deref(), handed_off));

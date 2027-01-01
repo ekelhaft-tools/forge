@@ -360,6 +360,7 @@ fn snapshot<'a>(graph: &'a Graph, trees: &'a [Worktree], id: &str) -> Result<Sna
 impl Pass {
     fn scan(
         &mut self,
+        repo: &Repo,
         root: &str,
         graph: &Graph,
         trees: &[Worktree],
@@ -372,31 +373,31 @@ impl Pass {
             vec![(root.into(), 0)]
         };
         let mut slots = usize::from(opts.parallel);
+        // All sessions share one object store, and a pass writes no objects.
+        let mut blobs = git::Blobs::open(&repo.root)?;
         for (id, _) in &order {
-            let state = &graph.node(id)?.state;
+            let node = graph.node(id)?;
+            let state = &node.state;
+            // Read from Git, because a finished child may have no checkout.
+            let tickets = config.tickets.is_some()
+                && state.approved_by.is_some()
+                && state.workflow.is_none()
+                && !crate::workflow::requires_markdown(repo, &node.head)?;
             for task in &state.plan.tasks {
                 let p = state.progress(&task.id)?;
                 if p.child.is_none()
                     && p.owner.is_some()
                     && p.integrated.is_none()
                     && state.aborted.is_none()
-                    && (state.workflow.is_none() || p.revision.is_none() || p.changes.is_some())
+                    && (state.workflow.is_none()
+                        || p.revision.is_none()
+                        || p.changes.is_some()
+                        || p.failed())
                 {
                     slots = slots.saturating_sub(1);
                 }
                 // A finished child alone does not close its parent's issue.
-                if config.tickets.is_some()
-                    && state.approved_by.is_some()
-                    && state.workflow.is_none()
-                    && !crate::workflow::requires_markdown(
-                        graph
-                            .node(id)?
-                            .checkout
-                            .as_ref()
-                            .ok_or("missing dispatcher")?,
-                        &graph.node(id)?.head,
-                    )?
-                {
+                if tickets {
                     for issue in &task.issues {
                         self.tickets.entry(issue.clone()).or_default().push(json!({
                             "session":id,"task":task.id,"status":p.status(),"phase":state.phase(),
@@ -467,7 +468,7 @@ impl Pass {
                         if p.integrated.is_some() || p.owner.is_none() {
                             continue;
                         }
-                        if let Err(e) = self.task(&view, task, opts, config) {
+                        if let Err(e) = self.task(&view, task, opts, config, &mut blobs) {
                             self.blockers.insert(format!("{id}/{}", task.id), e);
                             failed = true;
                         }
@@ -507,6 +508,7 @@ impl Pass {
         task: &Task,
         opts: &Execute,
         config: &Config,
+        blobs: &mut git::Blobs,
     ) -> Result<()> {
         let state = &view.state;
         let p = state.progress(&task.id)?;
@@ -558,7 +560,7 @@ impl Pass {
         } else {
             session::delta(view.repo, state, &task.id, base, &head)?
         };
-        let failed = p.checks.values().any(|c| c.outcome == Outcome::Fail);
+        let failed = p.failed();
         let mut context = json!({
             "digest":state.digest,"worktree":checkout.root,"base":base,"owner":p.owner,
             "objective":task.title,"brief":task.brief,"kind":task.kind,"owns":task.owns,
@@ -574,7 +576,7 @@ impl Pass {
             context["review_policy"] = json!("cross-family");
         }
         // Articles that cover the task's paths, with the plan's answer.
-        if let Some(articles) = crate::constitution::Constitution::at(view.repo, &view.head)?
+        if let Some(articles) = crate::constitution::Constitution::load(blobs, &view.head)?
             .and_then(|c| crate::constitution::packet(&c, &state.plan, &task.owns))
         {
             context["constitution"] = articles;
@@ -589,7 +591,7 @@ impl Pass {
                 context["plan"] = json!(format!("{dir}/plan.md"));
                 // A combined brief keeps the code map in brainstorm.md.
                 let research = format!("{dir}/research.md");
-                let brief = if git::Blobs::open(&view.repo.root)?
+                let brief = if blobs
                     .read(&view.head, &research, git::PLAN_LIMIT)?
                     .is_some()
                 {
@@ -625,10 +627,7 @@ impl Pass {
             automatic = config.checks.contains_key(*check);
             if *check == "checks" && !automatic {
                 let file = format!("{}/checks.md", session::prefix(&state.session));
-                if git::Blobs::open(&checkout.root)?
-                    .read(&head, &file, git::PLAN_LIMIT)?
-                    .is_some()
-                {
+                if blobs.read(&head, &file, git::PLAN_LIMIT)?.is_some() {
                     context["checks_file"] = json!(file);
                 }
             }
@@ -667,7 +666,7 @@ fn pending(repo: &Repo, session: &str) -> Result<Pass> {
         reply: None,
         config: None,
     };
-    pass.scan(session, &graph, &trees, &preview, &Config::default())?;
+    pass.scan(repo, session, &graph, &trees, &preview, &Config::default())?;
     pass.requests.retain(|r| r.session == session);
     Ok(pass)
 }
@@ -731,7 +730,7 @@ fn run(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
         let graph = Graph::load(repo, &refs, &trees)?;
         let mut pass = Pass::default();
         let phase = if let Some(node) = graph.nodes.get(root) {
-            pass.scan(root, &graph, &trees, &opts, &config)?;
+            pass.scan(repo, root, &graph, &trees, &opts, &config)?;
             node.state.phase()
         } else if let Some(head) = refs.get(root)
             && git::Blobs::open(&repo.root)?
@@ -837,8 +836,7 @@ fn run(repo: &Repo, opts: Execute, json: bool) -> Result<()> {
                     task,
                     revision,
                 } = &step
-                    && (e.starts_with("merge conflict")
-                        || e == "merge would change reviewed contents")
+                    && git::unresolved(&e)
                 {
                     let node = graph.node(session)?;
                     let spec = node.state.plan.task(task)?;

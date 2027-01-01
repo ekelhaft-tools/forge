@@ -399,3 +399,82 @@ fn conflicting_integration_returns_both_pins_without_starting_a_merge() {
     assert!(!d.repo.root.join(".git/MERGE_HEAD").exists());
     assert_eq!(d.run()["requests"][0], *conflict);
 }
+
+#[cfg(unix)]
+#[test]
+fn tickets_include_a_finished_child_without_a_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = tempfile::tempdir().unwrap();
+    let script = hook.path().join("sync");
+    let log = hook.path().join("log");
+    fs::write(&script, format!("#!/bin/sh\ncat > '{}'\n", log.display())).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = format!("tickets = ['{}']", script.display());
+    let d = Driver::new("1", Some(&config));
+    d.start(&format!("{PLAN}issues = [\"APP-7\"]\n"));
+    let child = d.repo.delegate(&d.repo.root, "demo", "sub");
+    let issues = || -> Value {
+        let raw = fs::read_to_string(&log).unwrap();
+        serde_json::from_str::<Value>(&raw).unwrap()["issues"]["APP-7"].clone()
+    };
+    let verify = d.implement(&d.run()["requests"][0], "child docs");
+    let pass = json!({"result":"verified","outcome":"pass","receipt":"run-1"});
+    let review = d.reply(&verify["requests"][0], pass, None);
+    let done = d.review(&review["requests"][0], "approve");
+    assert_eq!(done["status"], "done", "{done}");
+    let before = issues();
+    assert_eq!(before.as_array().unwrap().len(), 2, "{before}");
+    git(
+        &d.repo.root,
+        &["worktree", "remove", child.to_str().unwrap()],
+    );
+    fs::remove_file(&log).unwrap();
+    let again = d.run();
+    assert_eq!(again["tickets_synced"], true, "{again}");
+    assert_eq!(issues(), before);
+}
+
+/// A failure of Git is no conflict that an agent could resolve.
+#[cfg(unix)]
+#[test]
+fn an_old_git_stops_the_integration_without_a_resolve_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Driver::new("1", Some("[checks]\ndocs = ['true']"));
+    let start = d.start(PLAN);
+    let submitted = d.implement(&start["requests"][0], "worker");
+    let review = &submitted["requests"][0];
+    assert_eq!(review["request"], "review");
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|file| file.is_file())
+        .unwrap();
+    let bin = d.repo.root.with_file_name("bin");
+    fs::create_dir(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = merge-tree ]; then echo usage >&2; exit 129; fi\nexec '{}' \"$@\"\n",
+        real.display()
+    );
+    fs::write(bin.join("git"), script).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let reply = d.repo.root.with_file_name("reply.json");
+    let answer = json!({"request_id":review["request_id"],"result":"reviewed",
+        "decision":"approve","by":"reviewer","note":"fine"});
+    fs::write(&reply, answer.to_string()).unwrap();
+    let mut args: Vec<_> = d.args.iter().map(String::as_str).collect();
+    args.extend(["--reply", reply.to_str().unwrap()]);
+    let out = d
+        .repo
+        .command(&args)
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(!out.status.success(), "{value}");
+    assert_eq!(
+        value["error"],
+        "git merge-tree: FORGE needs Git 2.38 or later"
+    );
+    // The approval is recorded, and a newer Git goes on from there.
+    assert_eq!(d.run()["status"], "done");
+}

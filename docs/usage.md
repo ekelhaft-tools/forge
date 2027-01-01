@@ -22,6 +22,38 @@ The [static landing page](../site/index.html), [agent install guide](../site/ai-
 release templates. See [building and checking a release](release.md)
 for the Linux, macOS and Windows matrix and local web preview.
 
+## Contents
+
+- [Relative paths](#relative-paths)
+- [Check an update](#check-an-update)
+- [Install harness adapters](#install-harness-adapters)
+- [Run a Markdown session](#run-a-markdown-session)
+- [Get oriented](#get-oriented)
+- [Migrate a legacy session](#migrate-a-legacy-session)
+- [Edit a native draft](#edit-a-native-draft)
+- [Execute an approved session inside your harness](#execute-an-approved-session-inside-your-harness)
+- [Project constitution](#project-constitution)
+- [Plugins](#plugins)
+- [Secret scan](#secret-scan)
+- [Cross-family review](#cross-family-review)
+- [Run a native session manually](#run-a-native-session-manually)
+- [Recursive orchestration](#recursive-orchestration)
+- [Managed execution](#managed-execution)
+- [Local diagnostics](#local-diagnostics)
+
+## Relative paths
+
+A relative path in an option starts at the current directory, also with
+`-C`. This covers `--file`, `--reply`, `--config`, `--prices` and `--repo`.
+Two commands differ:
+
+| Option | Starts at |
+| --- | --- |
+| `verify --receipt-file` | the root of the checkout, also from a subdirectory |
+| `update check --guide` and `--candidate` | the directory given by `-C` |
+
+An absolute path means the same everywhere.
+
 ## Check an update
 
 Save `/update.txt` from the trusted release site locally. Run the **installed**
@@ -35,7 +67,9 @@ FORGE 0.2+ executable by absolute path, even outside a Git repo:
 
 FORGE compares numeric versions, checks the revision and release directory,
 selects the running platform and hashes the installed file. Status is `current`,
-`same_version_mismatch` (inspect a local build) or `update_available`. A
+`same_version_mismatch` (inspect a local build) or `update_available`. When
+FORGE runs through a symbolic link, as package managers set one up, it hashes
+the file behind the link. The candidate must be a regular file. A
 downgrade, ambiguous checksums, wrong filename or candidate hash mismatch
 fails. Require `candidate_verified: true` before using the download. With no
 candidate this field is `null`. The command runs offline, never executes the
@@ -216,6 +250,9 @@ makes the report stale. See the
 inspect `verdict`, not just the exit code. Only `--apply` records the report.
 Replacing it requires the previous `--replace VALIDATION_DIGEST`. Approval
 pins the exact inputs and report, including plan SHA-256. Errors stop work.
+Tasks of one parallel batch must not share a file, and none may own a path
+inside another one's path: `foo` and `foo/bar` are a `parallel_conflict`.
+Write the full commit ID for `--base` in lowercase, as Git prints it.
 Use `--ack-warnings` only after human acknowledgment, `--gate-receipt REF`
 for reviewed entry prerequisites and `--single-branch` for Mode B.
 
@@ -477,6 +514,9 @@ though Git may refresh the timestamp of an object it already has. It exits
 0 whenever it runs, with or without items and with unavailable
 repositories; only a command error such as a non-Git `--repo` fails. A
 linked worktree of a bare repository is read like any other checkout.
+A bare repository has no checkout of its own, so one of its linked worktrees
+is the primary checkout: the one that the namespace marker names, or the first
+one outside `~/.forge/worktrees` while there is no marker.
 
 ### Token usage and cost
 
@@ -493,7 +533,9 @@ write tokens stay apart and are never combined into one total or ranking:
 each kind has its own sum, report count and ranking of the largest replies
 (`top`) and tasks (`tasks`, with attempts, retries, reviews and
 verifications). `shares` gives each kind's percentage of all tokens in the
-replies that reported all four kinds.
+replies that reported all four kinds. The text output has the same
+percentages behind each sum and says how many replies they cover, as in
+`31.5 % of 4 complete`; the sum itself counts every reply.
 `models` compares replies, tokens, costs, submissions, first-pass
 approvals, change requests, failed checks and completed tasks per model;
 `per_completed_task` averages each figure over the implementation replies
@@ -519,7 +561,9 @@ cache_write = "1.25"
 
 `analytics [SESSION] [--recursive] --prices FILE` prices each reply whose
 model and every reported token kind have a price, rounded once per reply,
-and counts replies with token figures it cannot price as `unpriced`. FORGE ships no prices and fetches none.
+and counts replies with token figures it cannot price as `unpriced`. A
+reported count of zero costs nothing and needs no price. FORGE ships no
+prices and fetches none.
 A cost ranking appears only when every reply with usage has a cost in a
 single currency; it takes the reported cost and, where none was reported,
 the priced one. Amounts are decimal strings; currencies are not converted.
@@ -557,7 +601,8 @@ Two tasks of different sessions overlap when an owned path equals the other
 or is its directory prefix, the rule that also blocks claims. Every
 overlapping path pair is listed. Tasks of one session are not compared, nor
 a delegated task with its child sessions: plan validation and inherited
-scope govern them. Archived, aborted, complete and merged sessions are
+scope govern them. Nor is a pending task that depends on the delegated one,
+directly or through others, because it starts only after the child. Archived, aborted, complete and merged sessions are
 skipped, as are `done`, `aborted`, `dropped` and `skipped` tasks. Sessions
 without a plan appear under `unscoped`, unreadable ones under `incompatible`.
 
@@ -761,7 +806,9 @@ current `requests`. With `--apply`, it commits workflow records, creates
 worktrees, submits owned edits, checks revisions, merges reviewed work into
 the **session branch**, accepts verified children and archives completed
 sessions. It retains worktrees. `--parallel` counts existing leaf claims
-across the selected tree (1–64). The harness executes the offered batch.
+across the selected tree (1–64). In a Markdown session a submitted task makes
+room for the next one, until a failed check or requested changes return it to
+its implementer. The harness executes the offered batch.
 
 Declared batches are barriers even when the dependency graph would permit
 an earlier start. In Mode A, parallel tasks use separate worktrees and
@@ -792,7 +839,7 @@ The remaining fields are:
 | `verify` | `{"result":"verified","outcome":"pass","receipt":"run-42"}` or `fail`, based on actual external evidence for the named check and revision. |
 | `review` | Independently inspect `git diff BASE REVISION` in the packet's checkout. Return `{"result":"reviewed","decision":"approve","by":"peer","note":"Reviewed usage"}` or `changes`, optionally with `family`. The reviewer must differ from the owner. |
 | `handoff` | Provide the actual default-branch PR or draft: `{"result":"handoff","by":"owner","pr":"https://example.org/project/pull/42"}`. Use `bypass` instead of `pr` only with the user's explicit reason. |
-| `resolve` | Integration stopped before changing the dispatcher. Inspect both pins, reconcile outside the loop and resume. A changed submission needs fresh checks and review. |
+| `resolve` | Integration hit a merge conflict or a changed path and stopped before changing the dispatcher. Any other failure of Git, such as a version before 2.38, ends the command with its message. Inspect both pins, reconcile outside the loop and resume. A changed submission needs fresh checks and review. |
 
 An `implemented`, `split`, `verified`, `reviewed` or `handoff` response may
 also carry `model`, the model ID as the harness names it (one line), and
@@ -809,7 +856,103 @@ Task packets add `effort` when the plan sets it and `review_policy:
 `family` when it is known. Reviewer rows from `forge handoff` and
 `forge next --json` carry the same `review_policy` and `family`.
 
-### Project constitution
+### Executable `checks.md`
+
+Keep the reproduction instructions, runnable code and expected results
+together in `.forge/sessions/SESSION/checks.md`. Include it before
+validation or declare it in a task's `Files` and submit it like any other
+reviewed change. For example:
+
+````markdown
+## Verify the exported index
+
+```bash
+test -s index.json
+```
+
+```python
+import json
+from pathlib import Path
+assert json.loads(Path("index.json").read_text())["version"] == 1
+```
+````
+
+```sh
+# Inspect the committed file and its numbered fences, without running code.
+"$F" checks demo --json
+# Check just the entry point when it loads helpers from the document itself.
+"$F" checks demo --block 1 --json
+"$F" checks demo --block 1 --apply --digest "$DIGEST" --json
+
+# During execute: use the task's submitted revision and registered checkout.
+"$F" checks demo --task T1 --json
+"$F" checks demo --task T1 --apply --digest "$TASK_DIGEST" --json
+```
+
+`forge-checks` is available in every harness. Preview lists headings, lines,
+languages and SHA-256 hashes. Review the exact Git blob at `revision` on
+the project's designated host. Repeat the same selection with the preview
+digest to run in a clean checkout. The digest binds the session, revision,
+file, selection and optional verification request. A standalone run requires
+that revision checked out. FORGE does not infer a remote host from prose.
+
+Use top-level backtick or tilde fences with a plain language tag. Supported:
+`bash`, `sh`, `python`/`python3`/`py` (Python 3), `javascript`/`js`/`node`,
+`ruby` and `pwsh`/`powershell` (PowerShell Core). These interpreters are
+needed only for selected languages. `text`, `json`, untagged and other
+fences are counted but skipped. By default all executable fences run.
+`--block 1,3` selects specific numbers in document order. Adjacent selected
+fences with the same tag form one script, so variables and functions survive
+intervening prose. Use a separate selection for alternative reproductions.
+
+Scripts run with `REV` and `FORGE_REVISION` set to the pinned commit, plus
+`FORGE_SESSION`, `FORGE_TASK` and `FORGE_CHECK=checks`. The first nonzero
+script exit stops the run and returns a failing exit status. Inspect `runs`
+and `outcome` even on failure. Under the Git common directory,
+`forge-checks/<hash>.log` holds combined output and `<key>.json` holds the
+manifest named by the receipt's `runs:` key. A dirty or moved checkout
+invalidates the result. For a pending `verify` request named `checks`,
+`--task` also returns a `reply` object. Send **only that object** to
+`execute --reply -` after checking coverage. Standalone runs never advance
+a session. Existing projects can still use external verification or hooks.
+
+### Optional hooks
+
+`--config` selects a trusted local TOML file. Replace the ticket connector
+with your own or omit that line:
+
+```toml
+tickets = ["/opt/project/bin/ticket-sync"]
+
+[checks]
+docs = ["git", "grep", "-q", "Playback", "--", "README.md"]
+test = ["cargo", "test", "--locked"]
+```
+
+- Each array is a program and literal arguments. Plans contain check names
+  only. No shell expansion or automatic discovery. Paths to `--config` and
+  `--reply` are relative to the invoking process. Use absolute program paths
+  or programs on `PATH`.
+- A configured check runs in the clean task checkout with `FORGE_SESSION`,
+  `FORGE_TASK`, `FORGE_REVISION` and `FORGE_CHECK`. Exit zero passes. The
+  receipt references BLAKE3 digests of the argv and combined output. Logs
+  stay under the Git common directory at `forge-checks/<digest>.log`. The
+  [secret scan](#secret-scan) lists its findings in a log as `log_findings`,
+  at most 20, and the number of further ones as `log_findings_omitted`. A log
+  that it cannot scan, such as a binary one, has the reason in
+  `log_unscanned`. A failed check returns work for correction. Interrupted
+  checks or changed checkouts cannot supply a passing result. Unmapped checks
+  emit `verify`.
+- For TOML sessions the optional **ticket connector** receives `protocol`, `session`, a stable
+  `snapshot` digest, per-issue task records in `issues` and target states in
+  `desired` (`pending`, `in_progress`, `blocked`, `done`) on stdin at a stop.
+  It must apply snapshots idempotently and return zero on success. A failed
+  sync can be retried by resuming. The connector owns tracker access.
+- One applied run at a time per clone. The short workflow writer lock is
+  released around checks so an operator can pause or abort.
+  After interruption, resolve partial Git operations before resuming.
+
+## Project constitution
 
 A committed `.forge/constitution.md` lists principles that every plan
 answers before approval. Each article is a `## ID: Title` section with an
@@ -876,7 +1019,7 @@ owned paths as `constitution`: `id`, `title`, `text`, `applies` when the
 article has a scope, and the plan's `answer`. When a row cannot read the file it carries
 `constitution_error` instead; `execute` stops.
 
-### Plugins
+## Plugins
 
 FORGE has two kinds of plugins, both programs on your machine. A plugin
 command extends the CLI and runs only when you type it. A context provider
@@ -1005,7 +1148,9 @@ characters, so keep secrets out of stderr.
 
 Providers run in two places only. At the end of each `execute` pass,
 before implement and review requests are emitted, each provider in scope
-is called once with all of those tasks. `handoff SESSION TASK` calls them
+is called once with all of those tasks. Up to eight providers run at the
+same time, each with its own timeout; what they deliver keeps the order of
+their names. `handoff SESSION TASK` calls them
 for the one implementer or reviewer row it returns. `next` never calls a
 provider: status scripts poll it often, so it stays fast and free of side
 effects, and it neither waits for a provider nor writes the delivery log or
@@ -1177,7 +1322,7 @@ names met in tree order.
 with a plugin command, `forge memory`. It delivers notes that earlier work left
 about the files of a task, from Git repositories of your own.
 
-### Secret scan
+## Secret scan
 
 Commits, events and plans travel with a branch and stay. Before FORGE writes
 one, it scans it for secrets and for names that you keep on a private list.
@@ -1216,7 +1361,7 @@ Merges are compared with their first parent. A text that occurs several
 times in one file is reported at its first place only, so look for it in the
 rest of the file as well.
 
-#### Look at findings
+### Look at findings
 
 ```sh
 "$F" secrets check demo --json       # what the session adds
@@ -1245,7 +1390,7 @@ says so.
 | `name:session`, `name:task` | the session's name or a task's ID, both parts of branch names |
 | `field:NAME` | a field of a reply or a command |
 
-#### Rules
+### Rules
 
 - Tokens with a known prefix: `aws-access-key`, `github-token`,
   `gitlab-token`, `slack-token`, `slack-webhook`, `stripe-key`,
@@ -1260,7 +1405,7 @@ says so.
   `access_key`, `private_key`, `credential` or `auth`.
 - `private-name`: a name on your deny list.
 
-#### Private names
+### Private names
 
 Hosts, customers and the names of other projects have no shape that a rule
 could know. Put them on the deny list, one per line on stdin, so that they
@@ -1285,7 +1430,7 @@ A name counts without case and separators: `Some-Host`, `somehost` and
 four parts. FORGE finds it as a whole word or as a chain of words joined by
 a single `-`, `_`, `.` or space, not inside a longer word.
 
-#### Exceptions
+### Exceptions
 
 Remove a real secret; an exception is for a false positive or a harmless
 example:
@@ -1327,10 +1472,14 @@ and no exception holds without it: on another computer, or with a new key,
 every allowed finding is one again. Allow it again there. Never replace an
 existing key file: the deny list that belongs to it becomes unusable.
 
+The key also covers the root commits of the repository. One without any
+commit therefore cannot have exceptions yet: make the first commit before
+`secrets allow`.
+
 FORGE releases without the secret scan cannot replay sessions that have
 exceptions; sessions without them stay readable.
 
-#### A finding in a commit
+### A finding in a commit
 
 FORGE names the commit and never rewrites it. A secret that reached a commit
 counts as leaked: replace it where it is used, first. Then:
@@ -1345,7 +1494,7 @@ counts as leaked: replace it where it is used, first. Then:
   commit with everything in it. Check that first, above all for a private
   name.
 
-#### Use a full scanner as well
+### Use a full scanner as well
 
 The built-in rules are few and precise. For broad rules run a program such
 as gitleaks or trufflehog as a [configured check](#optional-hooks):
@@ -1360,7 +1509,7 @@ the one check `checks`: put the command into `checks.md` or into the program
 configured under that name. `--verbose` lists the places. Keep `--redact`,
 because the check log is stored.
 
-#### Limits
+### Limits
 
 The scan catches mistakes. It does not stop someone who wants to hide a
 secret, and it misses:
@@ -1418,7 +1567,7 @@ Also know:
 - A scan that you interrupt can leave a temporary directory behind that only
   you can read.
 
-### Cross-family review
+## Cross-family review
 
 The rule requires that the approving reviewer of a task reports a different
 model family than its implementer. A repository switches it on by default
@@ -1457,102 +1606,6 @@ rejected. A delegated child must keep its parent's rule.
 FORGE compares strings only. It ships no provider list, never derives a
 family from a model name and never routes work. The caller chooses models
 and sends the review packet to a matching reviewer.
-
-### Executable `checks.md`
-
-Keep the reproduction instructions, runnable code and expected results
-together in `.forge/sessions/SESSION/checks.md`. Include it before
-validation or declare it in a task's `Files` and submit it like any other
-reviewed change. For example:
-
-````markdown
-## Verify the exported index
-
-```bash
-test -s index.json
-```
-
-```python
-import json
-from pathlib import Path
-assert json.loads(Path("index.json").read_text())["version"] == 1
-```
-````
-
-```sh
-# Inspect the committed file and its numbered fences, without running code.
-"$F" checks demo --json
-# Check just the entry point when it loads helpers from the document itself.
-"$F" checks demo --block 1 --json
-"$F" checks demo --block 1 --apply --digest "$DIGEST" --json
-
-# During execute: use the task's submitted revision and registered checkout.
-"$F" checks demo --task T1 --json
-"$F" checks demo --task T1 --apply --digest "$TASK_DIGEST" --json
-```
-
-`forge-checks` is available in every harness. Preview lists headings, lines,
-languages and SHA-256 hashes. Review the exact Git blob at `revision` on
-the project's designated host. Repeat the same selection with the preview
-digest to run in a clean checkout. The digest binds the session, revision,
-file, selection and optional verification request. A standalone run requires
-that revision checked out. FORGE does not infer a remote host from prose.
-
-Use top-level backtick or tilde fences with a plain language tag. Supported:
-`bash`, `sh`, `python`/`python3`/`py` (Python 3), `javascript`/`js`/`node`,
-`ruby` and `pwsh`/`powershell` (PowerShell Core). These interpreters are
-needed only for selected languages. `text`, `json`, untagged and other
-fences are counted but skipped. By default all executable fences run.
-`--block 1,3` selects specific numbers in document order. Adjacent selected
-fences with the same tag form one script, so variables and functions survive
-intervening prose. Use a separate selection for alternative reproductions.
-
-Scripts run with `REV` and `FORGE_REVISION` set to the pinned commit, plus
-`FORGE_SESSION`, `FORGE_TASK` and `FORGE_CHECK=checks`. The first nonzero
-script exit stops the run and returns a failing exit status. Inspect `runs`
-and `outcome` even on failure. Under the Git common directory,
-`forge-checks/<hash>.log` holds combined output and `<key>.json` holds the
-manifest named by the receipt's `runs:` key. A dirty or moved checkout
-invalidates the result. For a pending `verify` request named `checks`,
-`--task` also returns a `reply` object. Send **only that object** to
-`execute --reply -` after checking coverage. Standalone runs never advance
-a session. Existing projects can still use external verification or hooks.
-
-### Optional hooks
-
-`--config` selects a trusted local TOML file. Replace the ticket connector
-with your own or omit that line:
-
-```toml
-tickets = ["/opt/project/bin/ticket-sync"]
-
-[checks]
-docs = ["git", "grep", "-q", "Playback", "--", "README.md"]
-test = ["cargo", "test", "--locked"]
-```
-
-- Each array is a program and literal arguments. Plans contain check names
-  only. No shell expansion or automatic discovery. Paths to `--config` and
-  `--reply` are relative to the invoking process. Use absolute program paths
-  or programs on `PATH`.
-- A configured check runs in the clean task checkout with `FORGE_SESSION`,
-  `FORGE_TASK`, `FORGE_REVISION` and `FORGE_CHECK`. Exit zero passes. The
-  receipt references BLAKE3 digests of the argv and combined output. Logs
-  stay under the Git common directory at `forge-checks/<digest>.log`. The
-  [secret scan](#secret-scan) lists its findings in a log as `log_findings`,
-  at most 20, and the number of further ones as `log_findings_omitted`. A log
-  that it cannot scan, such as a binary one, has the reason in
-  `log_unscanned`. A failed check returns work for correction. Interrupted
-  checks or changed checkouts cannot supply a passing result. Unmapped checks
-  emit `verify`.
-- For TOML sessions the optional **ticket connector** receives `protocol`, `session`, a stable
-  `snapshot` digest, per-issue task records in `issues` and target states in
-  `desired` (`pending`, `in_progress`, `blocked`, `done`) on stdin at a stop.
-  It must apply snapshots idempotently and return zero on success. A failed
-  sync can be retried by resuming. The connector owns tracker access.
-- One applied run at a time per clone. The short workflow writer lock is
-  released around checks so an operator can pause or abort.
-  After interruption, resolve partial Git operations before resuming.
 
 ## Run a native session manually
 
@@ -1652,7 +1705,7 @@ a family, from `--family` or from the actor's mapping.
   IDs and check receipts are attestations, not authenticated identities or
   independently verified results.
 
-## Recursive orchestration (0.2)
+## Recursive orchestration
 
 The task DAG orders execution. A delegation assigns responsibility for one
 ready node to an independently approved session in the same repository.
@@ -1756,7 +1809,10 @@ git commit -m 'chore: record dispatch'
 to the limit. Use `--task ID` for one claim. `ready` lists individual
 eligibility, which can include tasks that would conflict with each other.
 Managed checkouts use `$HOME/.forge/worktrees/<repo-id>/<session>/batch-<sequence>/<task>`.
-The sequence is the first claim's event number. Set the stable ID in the
+In a plan with `[[batch]]` tables, or a Markdown plan with batches, the
+sequence is the position of the first batch that is not fully integrated:
+tasks of the second batch are in `batch-2`. In a plan without batches it is
+the event number of the wave's first claim. Set the stable ID in the
 primary checkout's committed `.forge/repo-id` or its `.forge/README.md`
 `- **Repo-id:**` declaration (backtick-quoted). Otherwise a hash of the
 canonical Git common directory isolates this clone. An occupied unbound

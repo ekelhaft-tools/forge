@@ -8,6 +8,42 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 pub const PLAN_LIMIT: usize = 2 * 1024 * 1024;
 pub const EVENT_LIMIT: usize = 16 * 1024;
 
+/// Why a checkout is not clean.
+#[derive(Debug)]
+pub enum Unclean {
+    /// It has uncommitted changes, all of them allowed.
+    Dirty(PathBuf),
+    /// Anything else, such as an unfinished merge or a foreign file.
+    Other(String),
+}
+
+impl std::fmt::Display for Unclean {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dirty(root) => write!(f, "dirty checkout: {}", root.display()),
+            Self::Other(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<String> for Unclean {
+    fn from(e: String) -> Self {
+        Self::Other(e)
+    }
+}
+
+impl From<&str> for Unclean {
+    fn from(e: &str) -> Self {
+        Self::Other(e.into())
+    }
+}
+
+impl From<Unclean> for String {
+    fn from(e: Unclean) -> Self {
+        e.to_string()
+    }
+}
+
 pub struct Repo {
     pub root: PathBuf,
     pub branch: String,
@@ -28,15 +64,25 @@ pub fn canonical(path: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// A file that cannot exist, because its parent is no directory. Git says
+/// nothing about such a file, while it warns of every other one.
+fn no_grafts() -> PathBuf {
+    // `/dev/null` is an ordinary path on Windows, and someone could create it.
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        return exe.join("grafts");
+    }
+    PathBuf::from("/dev/null/grafts")
+}
+
 fn git(path: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(path)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
-        // Grafts would hide commits as well. Git says nothing about a file
-        // that cannot exist, while it warns of every other one.
-        .env("GIT_GRAFT_FILE", "/dev/null/grafts")
+        // Grafts would hide commits as well.
+        .env("GIT_GRAFT_FILE", no_grafts())
         .env("GIT_TERMINAL_PROMPT", "0");
     for key in [
         "GIT_DIR",
@@ -54,7 +100,7 @@ fn output(path: &Path, args: &[&str]) -> Result<String> {
 }
 
 pub fn draft_diff(before: &str, after: &str) -> Result<String> {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = private_dir()?;
     for (name, data) in [("before", before), ("after", after)] {
         std::fs::write(dir.path().join(name), data).map_err(|e| e.to_string())?;
     }
@@ -90,12 +136,34 @@ fn run(cmd: &mut Command, args: &[&str]) -> Result<String> {
     String::from_utf8(out.stdout).map_err(|_| format!("git {}: non-UTF-8 data", args[0]))
 }
 
+/// A full object ID as Git prints it. Revisions are compared as text, so
+/// capital letters would make one commit look like two.
 pub fn oid(value: &str) -> Result<()> {
+    recorded_oid(value)?;
+    if value.bytes().any(|c| c.is_ascii_uppercase()) {
+        return Err("expected a full Git object ID in lowercase".into());
+    }
+    Ok(())
+}
+
+/// An object ID from a plan or an event that may already be committed.
+/// Earlier releases took capital letters, and their histories still replay.
+pub fn recorded_oid(value: &str) -> Result<()> {
     if matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit()) {
         Ok(())
     } else {
         Err("expected a full Git object ID".into())
     }
+}
+
+const MERGE_CONFLICT: &str = "merge conflict";
+const MERGE_REWRITES: &str = "merge would change reviewed contents";
+
+/// Whether `error` from a merge preview says that the two revisions do not
+/// fit, which a person or an agent can resolve. Everything else, such as an
+/// old Git, is a failure.
+pub fn unresolved(error: &str) -> bool {
+    [MERGE_CONFLICT, MERGE_REWRITES].contains(&error)
 }
 
 /// The branch finished session branches are expected to land on.
@@ -335,8 +403,8 @@ impl Scratch {
     /// The best common ancestor of two commits, or `None` when their histories
     /// share no commit, as after a history rewrite or on an orphan branch.
     pub fn merge_base(&self, one: &str, two: &str) -> Result<Option<String>> {
-        oid(one)?;
-        oid(two)?;
+        recorded_oid(one)?;
+        recorded_oid(two)?;
         let out = self
             .command()
             .args(["merge-base", one, two])
@@ -361,8 +429,8 @@ impl Scratch {
 
     /// `git merge-tree --write-tree` of two commits; Git 2.38 or later.
     pub fn merge(&self, ours: &str, theirs: &str) -> Result<Merge> {
-        oid(ours)?;
-        oid(theirs)?;
+        recorded_oid(ours)?;
+        recorded_oid(theirs)?;
         let out = self
             .command()
             .args([
@@ -389,6 +457,8 @@ impl Scratch {
                 paths.dedup();
                 Ok(Merge::Conflict(paths))
             }
+            // Git answers options it does not know with its usage.
+            Some(129) => Err("git merge-tree: FORGE needs Git 2.38 or later".into()),
             _ => Err(format!(
                 "git merge-tree: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
@@ -481,14 +551,14 @@ impl Repo {
             .collect()
     }
 
-    pub fn clean(&self) -> Result<()> {
+    pub fn clean(&self) -> std::result::Result<(), Unclean> {
         self.check_changes(None)
     }
 
-    pub fn check_changes(&self, task: Option<&model::Task>) -> Result<()> {
+    pub fn check_changes(&self, task: Option<&model::Task>) -> std::result::Result<(), Unclean> {
         let changes = self.scoped_changes(task)?;
         if !changes.is_empty() {
-            return Err(format!("dirty checkout: {}", self.root.display()));
+            return Err(Unclean::Dirty(self.root.clone()));
         }
         Ok(())
     }
@@ -538,8 +608,8 @@ impl Repo {
     }
 
     pub fn ancestor(&self, base: &str, head: &str) -> Result<()> {
-        oid(base)?;
-        oid(head)?;
+        recorded_oid(base)?;
+        recorded_oid(head)?;
         self.run(&["merge-base", "--is-ancestor", base, head])
             .map(|_| ())
             .map_err(|_| format!("{head} does not contain {base}"))
@@ -548,23 +618,11 @@ impl Repo {
     /// Resolve conflicts in a disposable object store. The resulting tree must
     /// contain exactly the reviewed contents on every submitted path.
     pub fn merge_preview(&self, head: &str, revision: &str, files: &[String]) -> Result<String> {
-        oid(head)?;
-        oid(revision)?;
-        let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let objects =
-            std::env::join_paths([self.common()?.join("objects")]).map_err(|e| e.to_string())?;
-        let preview = |args: &[&str]| {
-            run(
-                git(&self.root)
-                    .env("GIT_OBJECT_DIRECTORY", tmp.path())
-                    .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects),
-                args,
-            )
+        let scratch = self.scratch()?;
+        let tree = match scratch.merge(head, revision)? {
+            Merge::Clean(tree) => tree,
+            Merge::Conflict(_) => return Err(MERGE_CONFLICT.into()),
         };
-        let raw = preview(&["merge-tree", "--write-tree", head, revision])
-            .map_err(|e| format!("merge conflict or unavailable merge-tree: {e}"))?;
-        let tree = raw.trim();
-        oid(tree)?;
         let mut args = vec![
             "--literal-pathspecs",
             "diff",
@@ -572,18 +630,18 @@ impl Repo {
             "--no-ext-diff",
             "--no-textconv",
             revision,
-            tree,
+            &tree,
             "--",
         ];
         args.extend(files.iter().map(String::as_str));
-        preview(&args).map_err(|_| "merge would change reviewed contents")?;
-        let delta = preview(&[
+        scratch.run(&args).map_err(|_| MERGE_REWRITES)?;
+        let delta = scratch.run(&[
             "diff",
             "--name-only",
             "--no-renames",
             "-z",
             head,
-            tree,
+            &tree,
             "--",
         ])?;
         if delta
@@ -592,7 +650,7 @@ impl Repo {
         {
             return Err("unreviewed paths in merge result".into());
         }
-        Ok(tree.into())
+        Ok(tree)
     }
 
     /// A disposable object store over this repository's objects.
@@ -798,7 +856,7 @@ impl Repo {
 
     pub fn create_worktree(&self, branch: &str, path: &Path, base: &str) -> Result<()> {
         self.check_destination(path)?;
-        oid(base)?;
+        recorded_oid(base)?;
         self.run(&[
             "worktree",
             "add",
@@ -822,8 +880,8 @@ impl Repo {
     }
 
     pub fn changed(&self, base: &str, head: &str) -> Result<Vec<String>> {
-        oid(base)?;
-        oid(head)?;
+        recorded_oid(base)?;
+        recorded_oid(head)?;
         self.run(&["merge-base", "--is-ancestor", base, head])
             .map_err(|_| "task revision does not descend from its base")?;
         let raw = self.run(&[
@@ -891,7 +949,7 @@ impl Blobs {
     }
 
     pub fn read(&mut self, rev: &str, path: &str, limit: usize) -> Result<Option<String>> {
-        oid(rev)?;
+        recorded_oid(rev)?;
         model::safe_file(path)?;
         writeln!(self.pipe, "{rev}:{path}").map_err(|e| e.to_string())?;
         Self::reply(&mut self.out, path, limit)
@@ -917,7 +975,7 @@ impl Blobs {
     ) -> Result<()> {
         let mut input = Vec::new();
         for (_, rev, path) in requests {
-            oid(rev)?;
+            recorded_oid(rev)?;
             model::safe_file(path)?;
             writeln!(input, "{rev}:{path}").map_err(|e| e.to_string())?;
         }

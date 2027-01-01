@@ -287,16 +287,20 @@ impl Prices {
         })
     }
 
-    /// Nano units for one record when its model and every token kind it
-    /// reported have a price. Rounded half up once per record.
+    /// Nano units for one record when its model and every token kind it used
+    /// have a price: a count of 0 costs nothing. Rounded half up once per
+    /// record.
     fn price(&self, model: Option<&str>, tokens: [Option<u64>; 4]) -> Option<u128> {
         let rates = self.models.get(model?)?;
         let mut total = 0u128;
         let mut any = false;
         for (count, rate) in tokens.iter().zip(rates) {
-            if let Some(count) = count {
+            let Some(count) = count else {
+                continue;
+            };
+            any = true;
+            if *count > 0 {
                 total += (*rate)? * u128::from(*count);
-                any = true;
             }
         }
         any.then_some((total + 500_000) / 1_000_000)
@@ -627,7 +631,9 @@ pub fn summarize(ledgers: &[(&str, &Ledger)], prices: Option<&Prices>) -> (Value
             } else {
                 "not reported".into()
             },
-            share(kind).map(|s| format!(", {s} %")).unwrap_or_default()
+            share(kind)
+                .map(|s| format!(", {s} % of {complete} complete"))
+                .unwrap_or_default()
         ));
         let (records, skipped) = ranked(
             rows.iter()
@@ -787,4 +793,25 @@ fn task_json(key: &(&str, &str), t: &TaskSum, priced: bool) -> Value {
     }
     json!({"session":key.0,"task":key.1,"attempts":t.attempts,"retries":t.attempts.saturating_sub(1),
         "reviews":t.reviews,"verifications":t.verifications,"tokens":t.tokens.json_counted(),"work":work,"cost":cost})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_count_of_zero_needs_no_rate() {
+        let prices = Prices {
+            currency: "USD".into(),
+            models: BTreeMap::from([("m".into(), [Some(2 * NANOS), None, None, None])]),
+        };
+        let price = |tokens| prices.price(Some("m"), tokens);
+        let whole = Some(1_000_000);
+        assert_eq!(price([whole, Some(0), None, Some(0)]), Some(2 * NANOS));
+        assert_eq!(price([None, Some(0), None, None]), Some(0));
+        assert_eq!(price([whole, Some(1), None, None]), None);
+        assert_eq!(price([None; 4]), None);
+        assert_eq!(prices.price(Some("other"), [Some(0); 4]), None);
+        assert_eq!(prices.price(None, [Some(0); 4]), None);
+    }
 }

@@ -315,7 +315,8 @@ enum Command {
             conflicts_with = "receipt_file"
         )]
         receipt: Option<String>,
-        /// JSON with revision, check, outcome and a receipt reference.
+        /// JSON with revision, check, outcome and a receipt reference. A
+        /// relative path starts at the root of the checkout.
         #[arg(long)]
         receipt_file: Option<PathBuf>,
     },

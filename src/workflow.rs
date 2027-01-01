@@ -100,9 +100,29 @@ pub struct Artifact {
     pub apply: bool,
 }
 
+/// The text below the first `## heading` up to the next section. Headings in
+/// code blocks and deeper ones such as `### heading` do not count.
 fn section<'a>(raw: &'a str, heading: &str) -> Option<&'a str> {
-    let (_, body) = raw.split_once(&format!("## {heading}\n"))?;
-    let body = body.split("\n## ").next()?.trim();
+    let mut fence = None;
+    let (mut start, mut end, mut offset) = (None, raw.len(), 0);
+    for line in raw.split_inclusive('\n') {
+        let at = offset;
+        offset += line.len();
+        if legacy::fenced(line, &mut fence) {
+            continue;
+        }
+        let Some(title) = line.strip_prefix("## ") else {
+            continue;
+        };
+        if start.is_some() {
+            end = at;
+            break;
+        }
+        if title.trim() == heading {
+            start = Some(offset);
+        }
+    }
+    let body = raw[start?..end].trim();
     (!body.is_empty() && !body.starts_with('<')).then_some(body)
 }
 
@@ -436,6 +456,37 @@ mod tests {
         assert_eq!(verdict_phase("Verdict: **warnings**\n"), "validated");
         assert_eq!(verdict_phase("Verdict: **errors**\n"), "invalid");
         assert_eq!(verdict_phase("no verdict"), "invalid");
+    }
+
+    #[test]
+    fn sections_start_at_their_own_heading() {
+        assert_eq!(
+            section("## Options\n\nA\n\n## Next\nB\n", "Options"),
+            Some("A")
+        );
+        assert_eq!(section("## Options  \r\n\r\nA\r\n", "Options"), Some("A"));
+        assert_eq!(
+            section("## Options\n### A\nx\n", "Options"),
+            Some("### A\nx")
+        );
+        // The heading and the next one only count outside code blocks.
+        assert_eq!(
+            section(
+                "```\n## Options\nno\n```\n## Options\nA\n```\n## B\n```\n",
+                "Options"
+            ),
+            Some("A\n```\n## B\n```")
+        );
+        for raw in [
+            "### Options\n\nA\n",
+            "```\n## Options\n\nA\n```\n",
+            "Text ## Options\n\nA\n",
+            "## Options\n\n<describe them>\n",
+            "## Options\n\n## Next\nA\n",
+            "",
+        ] {
+            assert_eq!(section(raw, "Options"), None, "{raw:?}");
+        }
     }
 
     #[test]

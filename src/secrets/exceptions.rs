@@ -108,8 +108,17 @@ struct Key {
 }
 
 impl Key {
-    /// `None` without a local secret, unless `create` makes one.
+    /// `None` without a local secret, unless `create` makes one. Without
+    /// commits there is none either: every new repository would share it, and
+    /// with it the exceptions.
     fn load(roots: &[String], create: bool) -> Result<Option<Self>> {
+        if roots.is_empty() {
+            return if create {
+                Err("this repository has no commits, so no root commits tell its exceptions from those of another; commit first".into())
+            } else {
+                Ok(None)
+            };
+        }
         let Some(key) = plugins::derived_key(KEY_CONTEXT, create)? else {
             return Ok(None);
         };
@@ -498,5 +507,18 @@ impl Grant {
         }
         self.local
             .bind(&self.names, &self.key, &self.session, event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repository_without_commits_has_no_key() {
+        // Both answers come before anything in the home directory is read.
+        assert!(Key::load(&[], false).unwrap().is_none());
+        let error = Key::load(&[], true).err().unwrap();
+        assert!(error.contains("no commits"), "{error}");
     }
 }

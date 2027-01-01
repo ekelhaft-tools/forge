@@ -7,7 +7,10 @@ use crate::{
 };
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 #[derive(Clone, Copy, Deserialize, Serialize, ValueEnum, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -429,6 +432,11 @@ pub struct Proof {
 }
 
 impl Progress {
+    /// Whether a check failed, which sends the task back to its implementer.
+    pub fn failed(&self) -> bool {
+        self.checks.values().any(|c| c.outcome == Outcome::Fail)
+    }
+
     pub fn missing<'a>(&self, task: &'a model::Task) -> Vec<&'a str> {
         if self.accepted.is_some() {
             return vec![];
@@ -640,6 +648,31 @@ impl State {
         Ok(earlier)
     }
 
+    /// The reverse of `before`, followed to its end: every task that can only
+    /// start once `name` is integrated.
+    pub fn after(&self, name: &str) -> BTreeSet<&str> {
+        if let Some((index, batch)) = self.plan.batch(name) {
+            // Dependencies lead to earlier batches only.
+            let sequential = batch.strategy == model::Strategy::Sequential;
+            let rest = batch.tasks.iter().skip_while(|t| *t != name).skip(1);
+            return rest
+                .filter(|t| sequential || self.direct(t))
+                .chain(self.plan.batches[index + 1..].iter().flat_map(|b| &b.tasks))
+                .map(String::as_str)
+                .collect();
+        }
+        let mut found = BTreeSet::new();
+        let mut next = vec![name];
+        while let Some(prior) = next.pop() {
+            for task in &self.plan.tasks {
+                if task.depends.iter().any(|d| d == prior) && found.insert(task.id.as_str()) {
+                    next.push(&task.id);
+                }
+            }
+        }
+        found
+    }
+
     pub fn phase(&self) -> &'static str {
         if self.archived {
             "archived"
@@ -794,7 +827,7 @@ impl State {
             } => {
                 model::id(&by)?;
                 exceptions.iter().try_for_each(Exception::check)?;
-                git::oid(&base)?;
+                git::recorded_oid(&base)?;
                 let contract = self.workflow.as_mut().ok_or("not a Markdown session")?;
                 if self.count != 0 || self.digest != digest {
                     return Err("duplicate approval or plan digest mismatch".into());
@@ -821,7 +854,7 @@ impl State {
                 usage: _,
             } => {
                 model::id(&by)?;
-                git::oid(&revision)?;
+                git::recorded_oid(&revision)?;
                 if self.phase() != "complete" {
                     return Err("handoff requires a completed session".into());
                 }
@@ -888,7 +921,7 @@ impl State {
             }
             Action::Claimed { task, by, base } => {
                 model::id(&by)?;
-                git::oid(&base)?;
+                git::recorded_oid(&base)?;
                 self.ready(&task)?;
                 let progress = self.tasks.get_mut(&task).ok_or("unknown task")?;
                 progress.owner = Some(by);
@@ -907,7 +940,7 @@ impl State {
             } => {
                 model::id(&by)?;
                 model::id(&child)?;
-                git::oid(&base)?;
+                git::recorded_oid(&base)?;
                 if child == self.session
                     || self
                         .tasks
@@ -942,8 +975,8 @@ impl State {
                 tip,
                 integrated,
             } => {
-                git::oid(&revision)?;
-                git::oid(&integrated)?;
+                git::recorded_oid(&revision)?;
+                git::recorded_oid(&integrated)?;
                 for hash in [&digest, &tip] {
                     blake3::Hash::from_hex(hash).map_err(|_| "invalid child proof")?;
                 }
@@ -967,7 +1000,7 @@ impl State {
                 context,
                 context_omitted,
             } => {
-                git::oid(&revision)?;
+                git::recorded_oid(&revision)?;
                 recorded_family(family.as_ref())?;
                 context.iter().flatten().try_for_each(Record::check)?;
                 if self.cross_family() && family.is_none() {
@@ -1078,7 +1111,7 @@ impl State {
                 );
             }
             Action::Completed { task, integrated } => {
-                git::oid(&integrated)?;
+                git::recorded_oid(&integrated)?;
                 if self.awaiting_wave(&task, true) {
                     return Err("finish parallel reviews before integration".into());
                 }

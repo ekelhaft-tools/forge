@@ -184,16 +184,19 @@ fn prepare(
     } else if opts.apply {
         return Err("split --apply requires --by".into());
     }
-    let place = Placement::inspect(repo, &trees)?;
-    let path = opts
-        .worktree
-        .clone()
-        .unwrap_or_else(|| place.root.join(child).join("session"));
-    if opts.worktree.is_some() {
-        repo.check_destination(&path)?;
-    } else {
-        place.check(&path, &trees)?;
-    }
+    // The namespace only matters for a checkout that goes into it.
+    let (path, place) = match &opts.worktree {
+        Some(path) => {
+            repo.check_destination(path)?;
+            (path.clone(), None)
+        }
+        None => {
+            let place = Placement::inspect(repo, &trees)?;
+            let path = place.root.join(child).join("session");
+            place.check(&path, &trees)?;
+            (path, Some(place))
+        }
+    };
     if !repo
         .run(&[
             "ls-tree",
@@ -264,7 +267,7 @@ fn prepare(
         if repo.rev("HEAD")? != head {
             return Err("parent moved; preview again".into());
         }
-        if opts.worktree.is_none() {
+        if let Some(place) = &place {
             place.prepare(path.parent().ok_or("missing parent directory")?)?;
         }
         repo.create_worktree(&branch, &path, &base)?;

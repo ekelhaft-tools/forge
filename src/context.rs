@@ -10,14 +10,16 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-struct Inventory {
-    repo: Repo,
-    refs: BTreeMap<String, String>,
-    blobs: Blobs,
+/// The local sessions of one repository and the means to read them.
+pub(crate) struct Inventory {
+    pub(crate) repo: Repo,
+    /// The committed session branches by session ID.
+    pub(crate) refs: BTreeMap<String, String>,
+    pub(crate) blobs: Blobs,
 }
 
 impl Inventory {
-    fn open(dir: &Path) -> Result<Self> {
+    pub(crate) fn open(dir: &Path) -> Result<Self> {
         // Overlap ref enumeration with checkout resolution and Git startup.
         std::thread::scope(|scope| {
             let refs = scope.spawn(|| Repo::refs(dir));
@@ -120,6 +122,9 @@ pub(crate) struct View {
     usage: crate::usage::Ledger,
     #[serde(skip)]
     deliveries: crate::plugins::Deliveries,
+    /// The tasks that wait for each delegated task.
+    #[serde(skip)]
+    followers: BTreeMap<String, BTreeSet<String>>,
     #[serde(flatten)]
     pub(crate) summary: Summary,
     pub(crate) digest: Option<String>,
@@ -143,6 +148,7 @@ impl View {
             metrics: Default::default(),
             usage: Default::default(),
             deliveries: Default::default(),
+            followers: Default::default(),
             digest: None,
             approved_by: None,
             events: 0,
@@ -200,6 +206,10 @@ impl View {
                 })
             })
             .collect();
+        for (task, _) in state.tasks.iter().filter(|(_, p)| p.child.is_some()) {
+            let followers = state.after(task).into_iter().map(str::to_owned);
+            view.followers.insert(task.clone(), followers.collect());
+        }
         view.approved_by = state.approved_by;
         view.events = state.count;
         view.metrics = state.metrics;
@@ -374,16 +384,12 @@ fn snapshot(repo: &Repo, blobs: &mut Blobs, id: &str, rev: &str) -> Result<View>
     Ok(view)
 }
 
-/// Read every committed local session ref of the checkout at `dir`, as
+/// Read every committed local session ref of the repository, as
 /// `status` does: one full snapshot per session, with the dispatcher commit
 /// date in `summary.updated`. A session that cannot be read becomes an
 /// `incompatible` summary carrying the error as a note.
-pub(crate) fn inventory(dir: &Path) -> Result<Vec<View>> {
-    let Inventory {
-        repo,
-        refs,
-        mut blobs,
-    } = Inventory::open(dir)?;
+pub(crate) fn inventory(inventory: &mut Inventory) -> Result<Vec<View>> {
+    let Inventory { repo, refs, blobs } = inventory;
     let dates = repo.run(&[
         "for-each-ref",
         "--format=%(objectname) %(committerdate:iso-strict)",
@@ -396,7 +402,7 @@ pub(crate) fn inventory(dir: &Path) -> Result<Vec<View>> {
     Ok(refs
         .iter()
         .map(|(id, rev)| {
-            let mut view = snapshot(&repo, &mut blobs, id, rev).unwrap_or_else(|error| {
+            let mut view = snapshot(repo, blobs, id, rev).unwrap_or_else(|error| {
                 let mut summary = Summary::new(id, rev, "git", "incompatible");
                 summary.notes.push(error);
                 View::new(summary)
@@ -411,7 +417,7 @@ pub fn status(dir: &Path, json: bool) -> Result<()> {
     let mut sessions = vec![];
     let mut tasks = 0;
     let mut counts = BTreeMap::new();
-    for view in inventory(dir)? {
+    for view in inventory(&mut Inventory::open(dir)?)? {
         let summary = view.summary;
         *counts.entry(summary.phase.clone()).or_insert(0usize) += 1;
         tasks += summary.total;
